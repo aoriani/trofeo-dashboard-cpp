@@ -1,0 +1,12 @@
+[Unit]
+Description=Trofeo Vision workstation dashboard
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/trofeo-dashboard --interval-ms 1500
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
