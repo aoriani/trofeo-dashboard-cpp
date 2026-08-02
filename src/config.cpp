@@ -36,18 +36,25 @@ Config parse_args(int argc, char** argv) {
       }
       config.refresh_interval = std::chrono::milliseconds(std::stoi(argv[i]));
     } else if (std::strcmp(arg, "--gpu0") == 0) {
-      // NVML indices can change after driver/PCI changes. UUID pinning is the
+      // NVML indices can change after driver/PCI changes. UUID or PCI address pinning is the
       // stable way to keep the left/right GPU panels assigned correctly.
+      // Accept formats: "E1:00.0" or "0000:E1:00.0" for PCI, or full NVML UUID
       if (++i >= argc) {
-        throw std::runtime_error("--gpu0 requires an NVML UUID");
+        throw std::runtime_error("--gpu0 requires a UUID or PCI address");
       }
-      config.gpu0_uuid = argv[i];
+      config.gpu0_id = argv[i];
     } else if (std::strcmp(arg, "--gpu1") == 0) {
       // Same as --gpu0, but for the second workstation GPU.
       if (++i >= argc) {
-        throw std::runtime_error("--gpu1 requires an NVML UUID");
+        throw std::runtime_error("--gpu1 requires a UUID or PCI address");
       }
-      config.gpu1_uuid = argv[i];
+      config.gpu1_id = argv[i];
+    } else if (std::strcmp(arg, "--gpu2") == 0) {
+      // Same as --gpu0, but for the third workstation GPU.
+      if (++i >= argc) {
+        throw std::runtime_error("--gpu2 requires a UUID or PCI address");
+      }
+      config.gpu2_id = argv[i];
     } else if (std::strcmp(arg, "--log-level") == 0) {
       // trace is useful for USB chunking; debug is usually enough for ordinary
       // bring-up; info is the service default.
@@ -66,7 +73,8 @@ Config parse_args(int argc, char** argv) {
       std::cout
           << "trofeo-dashboard [--dry-run] [--preview frame.jpg]\n"
           << "                 [--interval-ms 1500]\n"
-          << "                 [--gpu0 <nvml-uuid>] [--gpu1 <nvml-uuid>]\n"
+          << "                 [--gpu0 <id>] [--gpu1 <id>] [--gpu2 <id>]\n"
+          << "                       where <id> is either NVML UUID or PCI address (e.g., 'E1:00.0')\n"
           << "                 [--log-level info] [--log-file /path/to/log]\n";
       std::exit(0);
     } else {

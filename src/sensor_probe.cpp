@@ -56,8 +56,9 @@ void print_help(const char* program) {
       << "Options:\n"
       << "  --samples N         Number of printed samples, default 1\n"
       << "  --interval-ms N     Delay between samples, default 1000\n"
-      << "  --gpu0 UUID         Pin dashboard GPU0 to an NVML UUID\n"
-      << "  --gpu1 UUID         Pin dashboard GPU1 to an NVML UUID\n"
+      << "  --gpu0 ID           Pin dashboard GPU0 by UUID or PCI address (e.g., 'E1:00.0')\n"
+      << "  --gpu1 ID           Pin dashboard GPU1 by UUID or PCI address\n"
+      << "  --gpu2 ID           Pin dashboard GPU2 by UUID or PCI address\n"
       << "  --log-level LEVEL   trace, debug, info, warn, error, off\n"
       << "  --help              Show this help\n\n"
       << "The probe performs one hidden warm-up read first so CPU usage has a\n"
@@ -83,9 +84,11 @@ void print_help(const char* program) {
       config.interval = std::chrono::milliseconds{
           parse_int(require_value(i, argc, argv, arg), arg)};
     } else if (arg == "--gpu0") {
-      config.sensor_config.gpu0_uuid = std::string{require_value(i, argc, argv, arg)};
+      config.sensor_config.gpu0_id = std::string{require_value(i, argc, argv, arg)};
     } else if (arg == "--gpu1") {
-      config.sensor_config.gpu1_uuid = std::string{require_value(i, argc, argv, arg)};
+      config.sensor_config.gpu1_id = std::string{require_value(i, argc, argv, arg)};
+    } else if (arg == "--gpu2") {
+      config.sensor_config.gpu2_id = std::string{require_value(i, argc, argv, arg)};
     } else if (arg == "--log-level") {
       config.sensor_config.log_level =
           trofeo::parse_log_level(require_value(i, argc, argv, arg));
@@ -141,6 +144,7 @@ void print_snapshot(const trofeo::MetricsSnapshot& metrics, int index) {
   };
   print_gpu("GPU0", metrics.gpu0);
   print_gpu("GPU1", metrics.gpu1);
+  print_gpu("GPU2", metrics.gpu2);
 
   const auto print_storage = [](std::string_view fallback,
     const trofeo::StorageMetrics& storage) {

@@ -147,7 +147,7 @@ void gpu_panel(cairo_t* cr, double y, const GpuMetrics& gpu,
   std::string short_title = gpu.label.empty() ? fallback : simplify_gpu_name(gpu.label);
 
   cairo_set_source_rgba(cr, r / 255.0, g / 255.0, b / 255.0, 0.18);
-  cairo_rectangle(cr, 18, y, kLogicalWidth - 36, 280);
+  cairo_rectangle(cr, 18, y, kLogicalWidth - 36, 240);
   cairo_fill(cr);
   set_rgb(cr, r, g, b);
   text(cr, 34, y + 42, short_title.c_str(), 30, true);
@@ -160,11 +160,11 @@ void gpu_panel(cairo_t* cr, double y, const GpuMetrics& gpu,
     text(cr, 176, y + by, val.c_str(), 26, true);
   };
 
-  gpu_metric(102, "TEMP", fmt("%.0f C", gpu.temp_c));
-  gpu_metric(138, "LOAD", fmt("%.0f %%", gpu.usage_pct));
-  gpu_metric(174, "CLOCK", fmt("%.0f MHz", gpu.clock_mhz));
-  gpu_metric(210, "POWER", fmt("%.0f W", gpu.power_w));
-  gpu_metric(246, "VRAM", fmt("%.1f", gpu.vram_used_gb) + "/" + fmt("%.0f GB", gpu.vram_total_gb));
+  gpu_metric(82, "TEMP", fmt("%.0f C", gpu.temp_c));
+  gpu_metric(118, "LOAD", fmt("%.0f %%", gpu.usage_pct));
+  gpu_metric(154, "CLOCK", fmt("%.0f MHz", gpu.clock_mhz));
+  gpu_metric(190, "POWER", fmt("%.0f W", gpu.power_w));
+  gpu_metric(226, "VRAM", fmt("%.1f", gpu.vram_used_gb) + "/" + fmt("%.0f GB", gpu.vram_total_gb));
 
 }
 
@@ -248,57 +248,54 @@ RgbaImage render_dashboard(const MetricsSnapshot& m) {
   // dashboard for one fixed LCD, hardcoded positions are simpler than a layout
   // engine and easier to adjust by eye.
 
-  // CPU panel (y=108)
+  // CPU panel (y=108) - height: 260px
   panel(cr.get(), 108, 260, "CPU", 50, 197, 255);
   metric(cr.get(), 34, 216, "TEMP", fmt("%.0f C", m.cpu.temp_c));
   metric(cr.get(), 34, 258, "LOAD", fmt("%.0f %%", m.cpu.usage_pct));
   metric(cr.get(), 34, 300, "CLOCK", fmt("%.0f MHz", m.cpu.clock_mhz));
   metric(cr.get(), 34, 342, "POWER", fmt("%.0f W", m.cpu.power_w));
 
-
-  // Memory panel (y=408)
+  // Memory panel (y=390) - height: 162px (fits RAM + DDR5 with proper spacing), ~30px gap from CPU
   if (m.memory.total_gb > 0 || m.ddr5.dimm0_c > 0 || m.ddr5.dimm1_c > 0) {
-    panel(cr.get(), 408, 180, "MEMORY", 120, 200, 220);
+    panel(cr.get(), 390, 162, "MEMORY", 120, 200, 220);
     if (m.memory.total_gb > 0) {
-      metric(cr.get(), 34, 516, "RAM",
+      metric(cr.get(), 34, 504, "RAM",
              fmt("%.0f", m.memory.available_gb) + "/" + fmt("%.0fGB", m.memory.total_gb));
     }
     if (m.ddr5.dimm0_c > 0 && m.ddr5.dimm1_c > 0) {
-      metric(cr.get(), 34, 558, "DDR5",
+      metric(cr.get(), 34, 546, "DDR5",
              fmt("%.0f", m.ddr5.dimm0_c) + "/" + fmt("%.0fC", m.ddr5.dimm1_c));
     } else if (m.ddr5.dimm0_c > 0) {
-      metric(cr.get(), 34, 558, "DDR5", fmt("%.0fC", m.ddr5.dimm0_c));
+      metric(cr.get(), 34, 546, "DDR5", fmt("%.0fC", m.ddr5.dimm0_c));
     }
   }
 
+  // GPUs: y=580, y=850, y=1120 (after memory panel + gap)
+  gpu_panel(cr.get(), 580, m.gpu0, "GPU 0", 68, 215, 182);
+  gpu_panel(cr.get(), 850, m.gpu1, "GPU 1", 179, 136, 255);
+  gpu_panel(cr.get(), 1120, m.gpu2, "GPU 2", 200, 100, 220);
 
-  // GPUs (y=628 and y=948)
-  gpu_panel(cr.get(), 628, m.gpu0, "GPU 0", 68, 215, 182);
-  gpu_panel(cr.get(), 948, m.gpu1, "GPU 1", 179, 136, 255);
-
-
-  // Storage panel (y=1268)
-  panel(cr.get(), 1268, 260, "STORAGE", 247, 181, 1);
-  metric(cr.get(), 34, 1376, m.nvme0.label.c_str(),
+  // Storage panel (y=1380) - height: 240px
+  panel(cr.get(), 1380, 240, "STORAGE", 247, 181, 1);
+  metric(cr.get(), 34, 1488, m.nvme0.label.c_str(),
          fmt("%.0f C", m.nvme0.temp_c));
-  metric(cr.get(), 34, 1418, "FREE", fmt("%.0f", m.nvme0.free_gb) + "/" +
+  metric(cr.get(), 34, 1530, "FREE", fmt("%.0f", m.nvme0.free_gb) + "/" +
          fmt("%.0f GB", m.nvme0.total_gb));
-  metric(cr.get(), 34, 1460, m.nvme1.label.c_str(),
+  metric(cr.get(), 34, 1572, m.nvme1.label.c_str(),
          fmt("%.0f C", m.nvme1.temp_c));
-  metric(cr.get(), 34, 1502, "FREE", fmt("%.0f", m.nvme1.free_gb) + "/" +
+  metric(cr.get(), 34, 1614, "FREE", fmt("%.0f", m.nvme1.free_gb) + "/" +
          fmt("%.0f GB", m.nvme1.total_gb));
 
-
-  // UPS panel (y=1568) - Restored to full glory and resized for content
+  // UPS panel (y=1652) - height: 240px
   if (m.ups.status != "unknown" && !m.ups.status.empty()) {
-    panel(cr.get(), 1568, 300, "UPS", 110, 130, 150);
-    metric(cr.get(), 34, 1676, "STATUS", ups_status_human(m.ups.status));
-    metric(cr.get(), 34, 1718, "BATT", fmt("%.0f%%", m.ups.battery_pct));
-    metric(cr.get(), 34, 1760, "LOAD", fmt("%.0f%%", m.ups.load_pct));
-    metric(cr.get(), 34, 1802, "WATTS", fmt("%.0f W", m.ups.watts));
-    metric(cr.get(), 34, 1844, "RUNTIME", fmt("%.0f min", m.ups.runtime_min));
+    panel(cr.get(), 1652, 240, "UPS", 110, 130, 150);
+    // Compressed spacing: metrics start at y+108 with 32px gap instead of 42px
+    metric(cr.get(), 34, 1760, "STATUS", ups_status_human(m.ups.status));
+    metric(cr.get(), 34, 1792, "BATT", fmt("%.0f%%", m.ups.battery_pct));
+    metric(cr.get(), 34, 1824, "LOAD", fmt("%.0f%%", m.ups.load_pct));
+    metric(cr.get(), 34, 1856, "WATTS", fmt("%.0f W", m.ups.watts));
+    metric(cr.get(), 34, 1888, "RUNTIME", fmt("%.0f min", m.ups.runtime_min));
   }
-
   // Flush makes sure Cairo has written all pending drawing operations into the
   // image buffer before we read and rotate its raw bytes.
   cairo_surface_flush(surface.get());

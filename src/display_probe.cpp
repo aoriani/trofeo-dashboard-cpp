@@ -141,6 +141,16 @@ void print_help(const char* program) {
               .vram_used_gb = 18.0 + step,
               .vram_total_gb = 72.0,
           },
+      .gpu2 =
+          trofeo::GpuMetrics{
+              .label = "RTX PRO #2",
+              .temp_c = 38.0 + step,
+              .usage_pct = 20.0 + step * 2.0,
+              .clock_mhz = 2150.0,
+              .power_w = 210.0 + step * 7.0,
+              .vram_used_gb = 14.0 + step,
+              .vram_total_gb = 72.0,
+          },
       .nvme0 =
           trofeo::StorageMetrics{
               .label = "T705",

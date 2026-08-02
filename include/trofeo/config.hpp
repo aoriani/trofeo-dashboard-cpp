@@ -22,10 +22,17 @@ struct Config {
   bool dry_run{false};
   std::filesystem::path preview_path{"trofeo-frame.jpg"};
 
-  // Future NVML wiring can pin GPU order by UUID. That is more reliable than
-  // assuming NVIDIA index 0/1 never changes after driver or PCI changes.
+  // GPU ordering can be pinned by UUID (legacy) or by PCI bus address.
+  // Using pci addresses like "0000:00:e1:00" is more stable across reboots.
+  std::string gpu0_id{};  // UUID or PCI address (bus:device.function format)
+  std::string gpu1_id{};
+  std::string gpu2_id{};
+
+  // Legacy UUID fields for backwards compatibility. New installations should use pci_address.
   std::string gpu0_uuid{};
   std::string gpu1_uuid{};
+  std::string gpu2_uuid{};
+
 
   // Runtime logging. Default is info to keep normal service logs readable.
   // Use --log-level debug/trace while bringing up hardware.

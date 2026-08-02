@@ -177,6 +177,7 @@ void print_help(const char* program) {
           },
       .gpu0 = make_gpu(rng, "RTX PRO 5000 #0", frame, 8.0),
       .gpu1 = make_gpu(rng, "RTX PRO 5000 #1", frame + 2, 3.0),
+      .gpu2 = make_gpu(rng, "RTX PRO 5000 #2", frame + 4, 5.0),
       .nvme0 = make_storage(rng, "T705", frame, 0.0),
       .nvme1 = make_storage(rng, "T710", frame + 4, -2.0),
       .ups =

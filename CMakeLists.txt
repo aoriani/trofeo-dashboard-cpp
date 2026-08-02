@@ -197,3 +197,28 @@ if(TARGET trofeo-render-core)
 endif()
 
 install(TARGETS ${TROFEO_INSTALL_TARGETS} RUNTIME DESTINATION bin)
+
+# Install auxiliary production files explicitly from the source tree
+install(FILES systemd/trofeo-dashboard.service DESTINATION lib/systemd/system)
+install(FILES deploy/99-trofeo.rules DESTINATION etc/udev/rules.d)
+
+# --- CPack Configuration for Ubuntu (.deb) ---
+set(CPACK_PACKAGE_NAME "trofeo-dashboard")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_CONTACT "André Oriani <aoriani@gmail.com>")
+set(CPACK_PACKAGE_DESCRIPTION "Hardware monitoring dashboard for Trofeo Vision LCD")
+
+# Maintainer scripts for automatic service management and udev reload
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/deploy/control")
+
+# Specify the package generator (DEB for Ubuntu/Debian)
+set(CPACK_GENERATOR "DEB")
+
+# Define dependencies required by the binary
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libcairo2, libusb-1.0-0, libturbojpeg0")
+
+# Set package priority and section
+set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+
+include(CPack)

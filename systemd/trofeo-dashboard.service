@@ -4,7 +4,8 @@ After=multi-user.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/trofeo-dashboard --interval-ms 1500
+# GPU ordering: top-to-bottom physical order is E1:00.0, 01:00.0, 11:00.0
+ExecStart=/usr/bin/trofeo-dashboard --interval-ms 1500 --gpu0 "E1:00.0" --gpu1 "01:00.0" --gpu2 "11:00.0"
 Restart=always
 RestartSec=2
 

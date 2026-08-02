@@ -271,10 +271,11 @@ double cpu_power_w() {
 }
 
 struct NvmlGpu {
-  // Private raw NVML DTO. It includes UUID because GPU ordering may be pinned
+  // Private raw NVML DTO. It includes UUID and PCI info because GPU ordering may be pinned
   // before values are converted into public GpuMetrics.
   std::string label;
   std::string uuid;
+  std::string pci_bus;  // e.g., "0000:81:00.0" from nvmlDeviceGetPciInfo_v3
   double temp_c = 0.0;
   double usage_pct = 0.0;
   double clock_mhz = 0.0;
@@ -370,6 +371,23 @@ class NvmlRuntime {
         gpu.uuid = uuid.data();
       }
 
+      // Get PCI bus info for more reliable GPU ordering. NVML returns format like "0000:81:00.0"
+      using GetPciFn = int (*)(void*, void*);  // nvmlPciInfo_t is opaque, use void*
+      auto get_pci = symbol<GetPciFn>("nvmlDeviceGetPciInfo_v3");
+      if (get_pci != nullptr) {
+        struct NvmlPciInfo {
+          unsigned int bus_id_len;
+          char bus_id[128];
+        };
+        NvmlPciInfo pci_info{};
+        if (get_pci(device, &pci_info) == 0 && pci_info.bus_id[0] != '\0') {
+          // Extract just the bus:device.function part (e.g., "E1:00.0" -> ":E1:00.0")
+          std::string full_id(pci_info.bus_id);
+          // NVML format is "domain:bus:device.function", we want to match user input
+          gpu.pci_bus = full_id;
+        }
+      }
+
       unsigned int temp = 0;
       // NVML temperature sensor 0 is the standard GPU core temperature.
       if (get_temp_(device, 0, &temp) == 0) {
@@ -456,29 +474,84 @@ std::vector<NvmlGpu> read_nvml_gpus() {
   return nvml.read_all();
 }
 
-GpuMetrics pick_gpu(const std::vector<NvmlGpu>& gpus, const std::string& uuid, std::size_t index) {
-  // Prefer UUID selection when configured. This protects the dashboard from
-  // NVIDIA index reordering after driver updates or PCI topology changes.
+// Normalize PCI bus ID to match NVML format. NVML returns addresses like ":E1:00.0" or ":01:00.0".
+// User input can be "E1:00.0", "0000:E1:00.0", or any variant - we normalize all to match the user's intended bus.
+bool matches_pci_address(const std::string& nvml_pci_bus, std::string_view target) {
+  // NVML format is typically ":XX:YY.Z" (no domain prefix shown by default on newer drivers)
+  // User can provide various formats: "E1:00.0", "0000:E1:00.0", etc.
+
+  // Remove leading colon from NVML if present for comparison
+  std::string nvml_normalized = nvml_pci_bus;
+  if (!nvml_normalized.empty() && nvml_normalized[0] == ':') {
+    nvml_normalized.erase(0, 1);  // ":E1:00.0" -> "E1:00.0"
+  }
+
+  // Also normalize the target - remove leading zeros from domain if present
+  std::string target_normalized;
+  if (target.find(':') != std::string::npos) {
+    // If user provided format like "0000:E1:00.0", extract just bus:device.function
+    auto first_colon = target.find(':');
+    // Check if what's before the colon looks like a domain (4 hex digits)
+    std::string prefix = std::string(target.substr(0, first_colon));
+    bool is_four_hex_digits = prefix.length() == 4 &&
+        std::all_of(prefix.begin(), prefix.end(), [](char c){ return std::isxdigit(c); });
+
+    if (is_four_hex_digits) {
+      // User provided "0000:E1:00.0" - extract just "E1:00.0"
+      target_normalized = std::string(target.substr(first_colon + 1));
+    } else {
+      // User already provided bus:device.function format like "E1:00.0"
+      target_normalized = std::string(target);
+    }
+  }
+
+  return nvml_normalized == target_normalized;
+}
+
+// Match GPU by either UUID or PCI address.
+bool matches_gpu_id(const NvmlGpu& gpu, std::string_view target_id) {
+  if (target_id.empty()) return false;
+
+  // First try exact UUID match
+  if (!gpu.uuid.empty() && gpu.uuid == target_id) {
+    return true;
+  }
+
+  // Try PCI address match
+  if (!gpu.pci_bus.empty()) {
+    return matches_pci_address(gpu.pci_bus, target_id);
+  }
+
+  return false;
+}
+
+GpuMetrics pick_gpu(const std::vector<NvmlGpu>& gpus, const std::string& id, std::size_t index) {
+  // Prefer ID selection when configured. The ID can be either an NVML UUID or a PCI address.
+  // This protects the dashboard from NVIDIA index reordering after driver updates.
   const NvmlGpu* chosen = nullptr;
-  if (!uuid.empty()) {
+
+  if (!id.empty()) {
     for (const auto& gpu : gpus) {
-      if (gpu.uuid == uuid) {
+      if (matches_gpu_id(gpu, id)) {
         chosen = &gpu;
         break;
       }
     }
     if (chosen == nullptr) {
-      log_warn(std::format("configured GPU UUID {} not found; falling back to index {}", uuid, index));
+      log_warn(std::format("configured GPU ID {} not found; falling back to index {}", id, index));
     }
   }
+
   if (chosen == nullptr && index < gpus.size()) {
-    // Fallback for early bring-up before UUIDs are known.
+    // Fallback for early bring-up before IDs are known.
     chosen = &gpus[index];
   }
+
   if (chosen == nullptr) {
     // Return a labeled-but-empty GPU so the renderer still shows a stable panel.
     return {.label = std::format("GPU {}", index)};
   }
+
   return {
       .label = chosen->label,
       .temp_c = chosen->temp_c,
@@ -851,11 +924,14 @@ MetricsSnapshot LinuxSensors::read() {
       .power_w = cpu_power_w(),
   };
 
-  // NVML discovery returns every NVIDIA GPU. Pick the two dashboard cards by
-  // UUID when configured, otherwise by current NVML index.
+  // NVML discovery returns every NVIDIA GPU. Pick the three dashboard cards by
+  // ID (PCI address or UUID) when configured, otherwise by current NVML index.
   const auto gpus = read_nvml_gpus();
-  m.gpu0 = pick_gpu(gpus, config_.gpu0_uuid, 0);
-  m.gpu1 = pick_gpu(gpus, config_.gpu1_uuid, 1);
+
+  // Priority: gpuX_id takes precedence over gpuX_uuid for backwards compatibility.
+  m.gpu0 = pick_gpu(gpus, !config_.gpu0_id.empty() ? config_.gpu0_id : config_.gpu0_uuid, 0);
+  m.gpu1 = pick_gpu(gpus, !config_.gpu1_id.empty() ? config_.gpu1_id : config_.gpu1_uuid, 1);
+  m.gpu2 = pick_gpu(gpus, !config_.gpu2_id.empty() ? config_.gpu2_id : config_.gpu2_uuid, 2);
 
   // Read NVMe drive labels from sysfs model (T705/T710).
   const auto nvmes = nvme_block_devices();
@@ -879,11 +955,12 @@ MetricsSnapshot LinuxSensors::read() {
   // Trace summary is intentionally short so high-frequency logs remain readable
   // while still showing whether each subsystem is producing non-zero data.
   log_trace(std::format(
-      "metrics cpu={:.0f}C/{:.0f}% gpu0={:.0f}C/{:.0f}% gpu1={:.0f}C/{:.0f}% "
+      "metrics cpu={:.0f}C/{:.0f}% gpu0={:.0f}C/{:.0f}% gpu1={:.0f}C/{:.0f}% gpu2={:.0f}C/{:.0f}% "
       "nvme0={:.0f}C nvme1={:.0f}C ups={} {:.0f}W",
       m.cpu.temp_c, m.cpu.usage_pct,
       m.gpu0.temp_c, m.gpu0.usage_pct,
       m.gpu1.temp_c, m.gpu1.usage_pct,
+      m.gpu2.temp_c, m.gpu2.usage_pct,
       m.nvme0.temp_c, m.nvme1.temp_c,
       m.ups.status, m.ups.watts));
   return m;

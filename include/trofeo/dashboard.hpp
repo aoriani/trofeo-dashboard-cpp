@@ -97,6 +97,7 @@ struct MetricsSnapshot {
   CpuMetrics cpu;
   GpuMetrics gpu0;
   GpuMetrics gpu1;
+  GpuMetrics gpu2;
   StorageMetrics nvme0;
   StorageMetrics nvme1;
   UpsMetrics ups;

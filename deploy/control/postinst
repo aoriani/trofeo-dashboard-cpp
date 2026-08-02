@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+echo "Configuring Trofeo Dashboard..."
+if [ -x /sbin/udevadm ]; then
+    /sbin/udevadm control --reload-rules
+    /sbin/udevadm trigger
+fi
+if [ -x /bin/systemctl ]; then
+    /bin/systemctl daemon-reload
+    /bin/systemctl enable trofeo-dashboard
+    /bin/systemctl start trofeo-dashboard
+fi

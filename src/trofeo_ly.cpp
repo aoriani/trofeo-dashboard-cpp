@@ -90,14 +90,10 @@ bool TrofeoLyDevice::connect() {
   }
   log_info("opened Trofeo 0416:5408 USB device");
 
-  // Some kernels may bind a generic driver. libusb must claim the interface
-  // before bulk transfers are allowed.
-  if (libusb_kernel_driver_active(impl_->handle, kInterface) == 1) {
-    log_debug("detaching active kernel driver from Trofeo interface");
-    // Ignore detach failure here; claim_interface below gives the authoritative
-    // result and produces a clearer libusb error if detaching did not work.
-    libusb_detach_kernel_driver(impl_->handle, kInterface);
-  }
+  // Enable auto-detach to ensure the kernel driver is removed before claiming.
+  // This is more robust than manual detaching and handles most LIBUSB_ERROR_BUSY cases.
+  libusb_set_auto_detach_kernel_driver(impl_->handle, 1);
+
   require_libusb(libusb_claim_interface(impl_->handle, kInterface),
                  "libusb_claim_interface");
   log_debug("claimed Trofeo USB interface");
