@@ -1,120 +1,477 @@
 # Trofeo Dashboard
 
-Small Linux-only C++ daemon for a Thermalright Trofeo Vision 9.16 LCD
-(`0416:5408`). It is intentionally scoped to one workstation:
+A high-performance C++26 hardware monitoring daemon that displays real-time workstation telemetry on a Thermalright Trofeo Vision 9.16 LCD panel. The software collects metrics from CPU, GPUs, storage devices, memory modules, and UPS systems, then renders them into a continuously-refreshing dashboard directly to the display via USB.
 
-- fixed Trofeo LY USB transport
-- fixed native frame size: `1920x462`
-- portrait logical dashboard: `462x1920`, rotated onto the native frame
-- CPU, two NVIDIA GPUs, storage, and UPS metrics
-- no GUI and no theme engine
-- render-only preview executable for JPEG layout testing without hardware
-- sensor-only probe executable for validating Linux metric discovery
-- display-only probe executable for validating Trofeo USB communication
+## Features
 
-## Dependencies
+- **Real-time Telemetry**: Live updates for all major workstation components
+- **Multi-GPU Support**: Displays metrics for up to 3 discrete GPUs with stable ordering via PCI bus identification
+- **Production-Ready Packaging**: Distributed as Ubuntu `.deb` package with systemd service and udev rules
+- **Hotplug Detection**: Automatically reconnects on USB disconnect/reconnect events
+- **Diagnostic Tools**: Includes sensor probe, display probe, and render preview utilities for troubleshooting
 
-This project targets **C++26** (`CMAKE_CXX_STANDARD 26`). Use a recent compiler
-and CMake with C++26 feature support. On Ubuntu, that likely means a newer GCC
-or Clang than the distribution default if your installed toolchain cannot
-accept `-std=c++26`.
+## Architecture Overview
 
-Ubuntu package names:
+The system follows a clean pipeline architecture that separates concerns between hardware abstraction, data collection, rendering, and transport.
 
-```bash
-sudo apt install build-essential cmake pkg-config libusb-1.0-0-dev \
-  libcairo2-dev libturbojpeg0-dev
-```
-
-The render-only preview app needs only Cairo and TurboJPEG. If `libusb-1.0` is
-missing, CMake still builds `trofeo-render-preview` and skips the hardware
-daemon.
-
-NVIDIA metrics are read through NVML at runtime with `dlopen`, so the project
-does not need NVML headers at build time. Use `--gpu0` and `--gpu1` with NVML
-UUIDs to pin the two cards once you run on the target workstation.
-
-## Build
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-```
-
-## Run
-
-Read real sensor values without rendering or touching USB:
-
-```bash
-./build/trofeo-sensor-probe --samples 3 --interval-ms 1000 --log-level debug
-```
-
-Verify Trofeo USB open and LY handshake without sending a frame:
-
-```bash
-./build/trofeo-display-probe --handshake-only --log-level debug
-```
-
-Send one deterministic display test frame:
-
-```bash
-./build/trofeo-display-probe --frames 1 --log-level trace
-```
-
-Render a synthetic JPEG preview without touching sensors or USB:
-
-```bash
-./build/trofeo-render-preview --output /tmp/trofeo-preview.jpg --seed 9970
-```
-
-Generate a small sequence of changing fake samples:
-
-```bash
-./build/trofeo-render-preview --output /tmp/trofeo-preview.jpg --frames 5
-```
-
-Those files are native Trofeo frames: `1920x462` JPEGs containing the portrait
-dashboard already rotated for the physical display mounting.
-
-Dry-run render without touching USB:
-
-```bash
-./build/trofeo-dashboard --dry-run --log-level debug
-```
-
-Attempt hardware output:
-
-```bash
-./build/trofeo-dashboard --log-level info
-```
-
-Useful debugging flags:
-
-```bash
---log-level trace              # most verbose: USB chunk writes and ACKs
---log-level debug              # frame sizes, handshake transfer sizes
---log-file ~/trofeo.log        # also append logs to a file
---preview /tmp/trofeo.jpg      # dry-run JPEG output path
-```
-
-## Layout
+### Data Flow Diagram
 
 ```text
-include/trofeo/
-  config.hpp        runtime config
-  dashboard.hpp     metric DTOs and renderer API
-  jpeg_encoder.hpp  TurboJPEG wrapper
-  linux_sensors.hpp Linux sensor provider seam
-  trofeo_ly.hpp     libusb LY transport
-
-src/
-  config.cpp
-  dashboard.cpp
-  display_probe.cpp  display-only USB/JPEG transfer test
-  jpeg_encoder.cpp
-  linux_sensors.cpp
-  main.cpp
-  render_preview.cpp synthetic render-only JPEG generator
-  sensor_probe.cpp   sensor-only metric dump tool
-  trofeo_ly.cpp
+┌─────────────────────────────────────────────────────────────────────┐
+│                          WORKSTATION HARDWARE                        │
+│  ┌──────────┬──────────┬──────────┬──────────┬──────────┬────────┐ │
+│  │   CPU    │  GPU(s)  │ Storage  │  RAM/    │   UPS    │        │ │
+│  │  sensors │ (NVML)   │  (sysfs) │ DDR5     │  (NUT)   │        │ │
+│  └────┬─────┴────┬─────┴────┬─────┴───┬──────┴────┬─────┴────────┘ │
+│       │          │           │         │           │                 │
+└───────┼──────────┼───────────┼─────────┼───────────┼────────────────┘
+        │          │           │         │           │
+        ▼          ▼           ▼         ▼           ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                    METRICS AGGREGATOR                             │
+│                     LinuxSensors class                            │
+│  ─────────────────────────────────────────────────────────────    │
+│  • Discovers and reads from heterogeneous sources                 │
+│  • Produces normalized MetricsSnapshot DTO                        │
+│  • Handles missing hardware gracefully (defaults to zero)         │
+└───────────────────────────┬───────────────────────────────────────┘
+                            │
+                    MetricsSnapshot
+                            ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                       RENDERER                                    │
+│                   render_dashboard() function                     │
+│  ─────────────────────────────────────────────────────────────    │
+│  • Cairo-based 2D graphics engine                                 │
+│  • Logical portrait space: 462 × 1920 pixels                      │
+│  • Content-driven panel layout with consistent spacing            │
+│  • Panel rotation to native landscape buffer                      │
+└───────────────────────────┬───────────────────────────────────────┘
+                            │
+                Portrait RGBA frame (rotated)
+                            ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                      JPEG ENCODER                                 │
+│                   TurboJPEG compression layer                     │
+│  ─────────────────────────────────────────────────────────────    │
+│  • Fast RGB → JPEG encoding                                       │
+│  • Configurable quality (default: 88%)                            │
+└───────────────────────────┬───────────────────────────────────────┘
+                            │
+                      Compressed JPEG
+                            ▼
+┌──────────────────────────────────────────────────────────────────┐
+│                    USB TRANSPORT                                  │
+│                   TrofeoLyDevice class (libusb)                   │
+│  ─────────────────────────────────────────────────────────────    │
+│  • LY protocol implementation                                     │
+│  • Frame chunking and ACK handling                                │
+│  • Auto-detach kernel driver for reliable interface claiming      │
+└───────────────────────────┬───────────────────────────────────────┘
+                            │
+                    USB bulk transfer (0416:5408)
+                            ▼
+┌──────────────────────────────────────────────────────────────────┐
+│              TROFEO VISION 9.16 LCD PANEL                         │
+│                    Physical display                               │
+└───────────────────────────────────────────────────────────────────┘
 ```
+
+### Component Description
+
+#### Core Runtime (`trofeo-dashboard`)
+
+The main daemon loop operates in fixed cycles:
+
+1. **Sensor Read**: Collect current hardware metrics from all subsystems
+2. **Render**: Convert MetricsSnapshot into Cairo RGBA frame
+3. **Encode**: Compress RGBA to JPEG
+4. **Transmit**: Send JPEG over USB to display controller
+5. **Sleep**: Wait for configured refresh interval (default: 1500ms)
+
+This loop continues until SIGINT or SIGTERM, with automatic reconnection on USB errors.
+
+#### LinuxSensors (`src/linux_sensors.cpp`)
+
+Responsible for hardware metric collection from heterogeneous sources:
+
+| Source | Path/Method | Metrics |
+|--------|-------------|---------|
+| CPU Temperature | sysfs hwmon (k10temp/zenpower) | Die/package temperature |
+| CPU Utilization | /proc/stat parsing | Aggregate load percentage |
+| CPU Clock | sysfs cpufreq | Average core frequency |
+| CPU Power | sysfs hwmon (amd_hsmp_hwmon) | Package power draw |
+| GPU Metrics | NVML runtime library | Temp, load, clock, power, VRAM |
+| Storage | /proc/mounts + /sys/block | Temperature, free/total space |
+| Memory | /proc/meminfo | Total, available, used RAM |
+| DDR5 | SPD5118 hwmon sensors | DIMM temperatures |
+| UPS | NUT (upsc command) | Status, battery %, load, runtime |
+
+**Key Design Decisions:**
+
+- **Fail-Soft Behavior**: Missing hardware returns zeros rather than crashing
+- **GPU Ordering Stability**: Supports both UUID and PCI bus address pinning to prevent GPU reordering across driver/kernel updates
+- **Dynamic Loading**: NVML loaded via dlopen to avoid hard dependency on NVIDIA drivers
+
+#### Dashboard Renderer (`src/dashboard.cpp`)
+
+The Cairo-based rendering engine produces dashboard frames in a two-stage process:
+
+1. **Logical Portrait Drawing (462 × 1920px)**
+   - Each panel drawn upright using Cairo toy text API
+   - Content-driven heights eliminate wasted space
+   - Consistent ~30px gaps between panels
+
+2. **Native Rotation**
+   - Single-pass pixel rotation converts portrait frame to landscape buffer
+   - Native format: 1920 × 462 JPEG (rotated clockwise)
+   - Hardware displays this correctly when mounted vertically
+
+Panel Layout (portrait top-to-bottom):
+- Header ("WORKSTATION")
+- CPU (temperature, load, clock, power)
+- Memory (RAM usage, DDR5 temperatures)
+- GPU panels × 3 (temp, load, clock, power, VRAM)
+- Storage (device temps, free space)
+- UPS (status, battery, load, watts, runtime)
+
+#### USB Transport (`src/trofeo_ly.cpp`)
+
+Implements the custom LY protocol for frame transmission:
+
+```c++
+struct FrameHeader {
+    uint8_t  cmd;         // 0x01 for data transfer
+    uint8_t  flags;       // always 0xFF
+    uint32_t total_size;  // JPEG payload bytes
+    uint16_t chunk_data;  // bytes in this chunk (max 496)
+    uint8_t  reserved;    // always 0x01
+    uint16_t chunk_count; // total chunks (padded to multiple of 4)
+    uint16_t chunk_index; // 0-based chunk number
+};
+```
+
+Features:
+- Automatic kernel driver detach/claim cycle
+- Chunked transfer with ACK verification
+- Builtin reconnect on error recovery
+
+### Diagnostic Tools
+
+Three auxiliary executables help diagnose problems at each layer:
+
+#### Sensor Probe (`trofeo-sensor-probe`)
+
+Reads raw sensor values without rendering or USB access:
+
+```bash
+# Basic usage - single sample
+./build/trofeo-sensor-probe --samples 1
+
+# Monitor with delay between samples
+./build/trofeo-sensor-probe --samples 10 --interval-ms 1000
+
+# Pin GPUs by PCI bus address (most reliable)
+./build/trofeo-sensor-probe \
+    --gpu0 "E1:00.0" \
+    --gpu1 "01:00.0" \
+    --gpu2 "11:00.0"
+
+# Enable debug logging
+./build/trofeo-sensor-probe --log-level trace
+```
+
+Output formats all metrics in human-readable table for quick validation.
+
+#### Display Probe (`trofeo-display-probe`)
+
+Tests USB communication without involving sensors or JPEG rendering:
+
+```bash
+# Handshake test only (no frame transmission)
+./build/trofeo-display-probe --handshake-only
+
+# Send configurable number of synthetic test frames
+./build/trofeo-display-probe --frames 5 --interval-ms 1000
+
+# Adjust JPEG quality for testing compression artifacts
+./build/trofeo-display-probe --quality 80
+```
+
+Useful for isolating USB driver issues from sensor/rendering bugs.
+
+#### Render Preview (`trofeo-render-preview`)
+
+Generates preview JPEGs using deterministic fake data:
+
+```bash
+# Generate single preview image
+./build/trofeo-render-preview --output /tmp/test.jpg
+
+# Reproducible output with specific seed for layout testing
+./build/trofeo-render-preview --seed 9970
+
+# Generate sequence showing changes over time
+./build/trofeo-render-preview --frames 10 --quality 85
+```
+
+Output is a native-format JPEG ready to view on any image viewer—useful for validating dashboard layout without hardware.
+
+## Building From Source
+
+### Dependencies
+
+**Required:**
+- CMake ≥ 3.30
+- C++26-capable compiler (GCC 14+ or Clang 19+)
+- pkg-config
+- libusb-1.0-dev
+- libcairo2-dev
+- libturbojpeg0-dev
+
+**Optional (runtime only, no build-time headers needed):**
+- NVIDIA GPU drivers + NVML (for GPU metrics)
+- NUT (Network UPS Tools) client (for UPS metrics)
+
+### Build Instructions
+
+Standard Release build:
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+```
+
+Debug build with verbose output:
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j$(nproc) VERBOSE=1
+```
+
+### Verification Before Installation
+
+Test each component independently:
+
+```bash
+# Verify sensor discovery
+./build/trofeo-sensor-probe --samples 2
+
+# Verify display USB connection
+./build/trofeo-display-probe --handshake-only
+
+# Verify dashboard layout
+./build/trofeo-render-preview --output /tmp/layout-test.jpg
+xdg-open /tmp/layout-test.jpg
+```
+
+## Installation Options
+
+### Option A: Package Manager (.deb) — Recommended for Production
+
+Generate distributable package:
+```bash
+cd build && cpack -G DEB
+# Creates: trofeo-dashboard-0.1.0-Linux.deb
+```
+
+Install with full systemd service and udev rules:
+```bash
+sudo dpkg -i trofeo-dashboard-0.1.0-Linux.deb
+sudo systemctl daemon-reload
+sudo systemctl enable --now trofeo-dashboard
+```
+
+This approach provides:
+- Automatic installation of dependencies (libturbojpeg, libcairo2)
+- Systemd service with restart-on-failure behavior
+- udev rules for non-root USB access
+- Proper uninstallation via `apt remove` or `dpkg -r`
+
+### Option B: Manual Installation — Custom Deployment
+
+Copy binary and service file manually:
+```bash
+sudo install build/trofeo-dashboard /usr/local/bin/
+sudo cp systemd/trofeo-dashboard.service /lib/systemd/system/
+sudo chmod 644 /lib/systemd/system/trofeo-dashboard.service
+
+# Apply udev rules for USB permissions
+sudo mkdir -p /etc/udev/rules.d
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="5408", MODE="0666"' | \
+  sudo tee /etc/udev/rules.d/99-trofeo.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Start service
+sudo systemctl daemon-reload
+sudo systemctl enable --now trofeo-dashboard
+```
+
+### Configuration
+
+Edit `/lib/systemd/system/trofeo-dashboard.service` or create an override:
+```bash
+sudo systemctl edit trofeo-dashboard
+```
+
+Typical overrides to customize refresh interval and GPU ordering:
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/trofeo-dashboard \
+    --interval-ms 1500 \
+    --gpu0 "E1:00.0" \
+    --gpu1 "01:00.0" \
+    --gpu2 "11:00.0"
+RestartSec=2
+```
+
+Apply changes:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart trofeo-dashboard
+```
+
+### Monitoring Runtime Status
+
+View current service state and recent logs:
+```bash
+systemctl status trofeo-dashboard
+journalctl -u trofeo-dashboard -n 30 --no-pager
+```
+
+Enable live log monitoring during debugging:
+```bash
+journalctl -f -u trofeo-dashboard
+```
+
+## CLI Reference
+
+### Main Daemon (`trofeo-dashboard`)
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--dry-run` | Render single JPEG, never open USB | Off |
+| `--preview PATH` | Dry-run output path | `trofeo-frame.jpg` |
+| `--interval-ms N` | Refresh interval in milliseconds | 1500 |
+| `--gpu0 ID` | GPU 0 pinning: UUID or PCI bus address | None (index-based) |
+| `--gpu1 ID` | GPU 1 pinning: UUID or PCI bus address | None (index-based) |
+| `--gpu2 ID` | GPU 2 pinning: UUID or PCI bus address | None (index-based) |
+| `--log-level LEVEL` | trace, debug, info, warn, error, off | info |
+| `--log-file PATH` | Append logs to file | Off |
+
+### Service Management
+
+```bash
+# Start/stop/restart
+sudo systemctl start trofeo-dashboard
+sudo systemctl stop trofeo-dashboard
+sudo systemctl restart trofeo-dashboard
+
+# Check status (last 50 log lines)
+systemctl status trofeo-dashboard -l --no-pager
+
+# Real-time logs with automatic follow
+journalctl -f -u trofeo-dashboard
+
+# Disable auto-start at boot
+sudo systemctl disable trofeo-dashboard
+
+# Re-enable auto-start
+sudo systemctl enable trofeo-dashboard
+
+# Uninstall completely
+sudo apt remove trofeo-dashboard
+sudo rm /lib/systemd/system/trofeo-dashboard.service  # if not removed by package
+```
+
+## Troubleshooting
+
+### Common Issues
+
+**"USB permission denied" on startup:**
+- Verify udev rules are loaded: `udevadm info /dev/bus/usb/\$(lsusb | grep '0416:5408' | cut -d' ' -f1)`
+- Reload rules: `sudo udevadm control --reload-rules && sudo udevadm trigger`
+
+**"libusb_claim_interface: LIBUSB_ERROR_BUSY":**
+- Another process has the USB handle; kill existing instances
+- Check for conflicting kernel drivers: `lsmod | grep usb`
+
+**All GPU panels show identical values:**
+- Verify PCI address format in service file (should be like "E1:00.0", not "0000:E1:00.0")
+- Confirm ordering matches `lspci | grep VGA`:
+
+```bash
+# Discover actual PCI addresses
+lspci -nn | grep -i vga
+# Output example: 01:00.0 ... NVIDIA Corporation ... [10de:2337] (rev a1)
+# Use "01:00.0" in --gpu1, not "E1:00.0"
+```
+
+**Service starts but shows no display:**
+- Check handshake logs: `journalctl -u trofeo-dashboard | grep -i "Trofeo connected"`
+- Try manual probe with full trace logging:
+  ```bash
+  sudo systemctl stop trofeo-dashboard
+  ./build/trofeo-display-probe --frames 1 --log-level trace
+  ```
+
+### Performance Tuning
+
+Reduce refresh rate to lower CPU load or USB traffic:
+```ini
+# /etc/systemd/system/trofeo-dashboard.service override
+ExecStart=
+ExecStart=/usr/bin/trofeo-dashboard --interval-ms 2000  # slower updates (every 2s)
+```
+
+Increase quality for better JPEG image at cost of USB bandwidth:
+```bash
+./build/trofeo-dashboard ... --quality 95
+```
+
+### Log Levels
+
+| Level | Use Case |
+|-------|----------|
+| `info` | Normal operation, connection events only |
+| `debug` | Frame sizes, sensor reading summaries |
+| `trace` | Full USB chunk dumps (for protocol debugging) |
+
+## Project Structure
+
+```
+include/trofeo/          # Public headers
+├── config.hpp           # Runtime configuration struct
+├── dashboard.hpp        # Metric DTOs + render API
+├── jpeg_encoder.hpp     # TurboJPEG wrapper
+├── linux_sensors.hpp    # Hardware abstraction layer
+└── trofeo_ly.hpp        # USB transport interface
+
+src/                     # Implementation files
+├── config.cpp           # CLI argument parsing
+├── dashboard.cpp        # Cairo rendering engine
+├── display_probe.cpp    # Display-only diagnostic tool
+├── jpeg_encoder.cpp     # JPEG compression wrapper
+├── linux_sensors.cpp    # Hardware metric collectors
+├── log.hpp              # Internal logging utilities
+├── main.cpp             # Daemon entry point + event loop
+├── render_preview.cpp   # Render-only synthetic test tool
+├── sensor_probe.cpp     # Sensor-only diagnostic tool
+└── trofeo_ly.cpp        # USB protocol implementation
+
+systemd/                 # Production deployment files
+└── trofeo-dashboard.service
+
+deploy/                  # Package generation assets
+├── 99-trofeo.rules      # udev permissions
+├── trofeo-dashboard.service
+└── control/             # .deb maintainer scripts
+    ├── postinst         # Install-time configuration
+    ├── prerm            # Pre-uninstall hooks
+    └── postrm           # Post-uninstall cleanup
+
+build/                   # CMake build output (generated)
+```
+
+## License
+
+Proprietary software. See repository for license terms.
