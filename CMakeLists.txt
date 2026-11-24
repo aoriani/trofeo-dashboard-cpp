@@ -222,3 +222,28 @@ set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 
 include(CPack)
+
+include(CTest)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Exercise the actual dlopen/sampling path without unplugging real hardware.
+  add_library(trofeo-fake-nvml SHARED tests/fake_nvml.cpp)
+  set_target_properties(trofeo-fake-nvml PROPERTIES
+    OUTPUT_NAME nvidia-ml SOVERSION 1
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-libs")
+  add_executable(trofeo-gpu-hotplug-test tests/gpu_hotplug_test.cpp src/linux_sensors.cpp)
+  target_link_libraries(trofeo-gpu-hotplug-test PRIVATE trofeo-common ${CMAKE_DL_LIBS})
+  target_compile_options(trofeo-gpu-hotplug-test PRIVATE -Wall -Wextra -Wpedantic)
+  add_dependencies(trofeo-gpu-hotplug-test trofeo-fake-nvml)
+  add_test(NAME gpu-hotplug COMMAND ${CMAKE_COMMAND} -E env
+    "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:trofeo-fake-nvml>"
+    $<TARGET_FILE:trofeo-gpu-hotplug-test>)
+  set_tests_properties(gpu-hotplug PROPERTIES TIMEOUT 30)
+
+  if(TARGET trofeo-render-core)
+    add_executable(trofeo-render-layout-test tests/render_layout_test.cpp)
+    target_link_libraries(trofeo-render-layout-test PRIVATE trofeo-render-core)
+    target_link_options(trofeo-render-layout-test PRIVATE -Wl,--wrap=cairo_show_text)
+    target_compile_options(trofeo-render-layout-test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME render-layout COMMAND trofeo-render-layout-test)
+  endif()
+endif()

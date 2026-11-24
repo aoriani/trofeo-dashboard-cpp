@@ -25,6 +25,9 @@ struct PreviewConfig {
   int frames = 1;
   std::uint32_t seed = 9970;
   int jpeg_quality = 88;
+  bool external_disconnected = false;
+  bool stress = false;
+  bool portrait = false;
   trofeo::LogLevel log_level = trofeo::LogLevel::info;
 };
 
@@ -74,6 +77,9 @@ void print_help(const char* program) {
       << "  --output PATH       Output JPEG path, default trofeo-render-preview.jpg\n"
       << "  --frames N          Number of JPEGs to generate, default 1\n"
       << "  --seed N            Random seed, default 9970\n"
+      << "  --external-disconnected  Render the external GPU without a connection\n"
+      << "  --stress            Exercise wide values and long labels\n"
+      << "  --portrait          Write an upright image for visual review\n"
       << "  --quality N         JPEG quality 1-100, default 88\n"
       << "  --log-level LEVEL   trace, debug, info, warn, error, off\n"
       << "  --help              Show this help\n\n"
@@ -92,7 +98,13 @@ void print_help(const char* program) {
       std::exit(0);
     }
 
-    if (arg == "--output") {
+    if (arg == "--external-disconnected") {
+      config.external_disconnected = true;
+    } else if (arg == "--stress") {
+      config.stress = true;
+    } else if (arg == "--portrait") {
+      config.portrait = true;
+    } else if (arg == "--output") {
       config.output = std::filesystem::path{require_value(i, argc, argv, arg)};
     } else if (arg == "--frames") {
       config.frames = parse_int(require_value(i, argc, argv, arg), arg);
@@ -152,6 +164,7 @@ void print_help(const char* program) {
   const auto usage = std::min(100.0, sample(rng, 8.0, 96.0) + load_bias * burst);
 
   return trofeo::GpuMetrics{
+      .connected = true,
       .label = std::move(label),
       .temp_c = sample(rng, 31.0, 78.0),
       .usage_pct = usage,
@@ -178,6 +191,7 @@ void print_help(const char* program) {
       .gpu0 = make_gpu(rng, "RTX PRO 5000 #0", frame, 8.0),
       .gpu1 = make_gpu(rng, "RTX PRO 5000 #1", frame + 2, 3.0),
       .gpu2 = make_gpu(rng, "RTX PRO 5000 #2", frame + 4, 5.0),
+      .gpu3 = make_gpu(rng, "RTX PRO 5000 External", frame + 6, 6.0),
       .nvme0 = make_storage(rng, "T705", frame, 0.0),
       .nvme1 = make_storage(rng, "T710", frame + 4, -2.0),
       .ups =
@@ -188,6 +202,7 @@ void print_help(const char* program) {
               .runtime_min = sample(rng, 5.0, 34.0),
               .battery_pct = sample(rng, 82.0, 100.0),
           },
+      .memory = {.total_gb = 128, .used_gb = 74, .available_gb = 54},
       .ddr5 =
           trofeo::Ddr5Metrics{
               .dimm0_c = sample(rng, 34.0, 42.0),
@@ -252,8 +267,41 @@ int main(int argc, char* argv[]) {
     for (int frame = 0; frame < config.frames; ++frame) {
       // Same production pipeline minus sensors and USB:
       // fake MetricsSnapshot -> Cairo RGBA image -> TurboJPEG bytes -> file.
-      const auto metrics = make_metrics(rng, frame);
-      const auto image = trofeo::render_dashboard(metrics);
+      auto metrics = make_metrics(rng, frame);
+      metrics.gpu3.external = true;
+      if (config.stress) {
+        metrics.cpu = {.temp_c = 100, .usage_pct = 100, .clock_mhz = 5999, .power_w = 1000};
+        metrics.memory = {.total_gb = 1024, .used_gb = 1, .available_gb = 1023};
+        for (auto* gpu : {&metrics.gpu0, &metrics.gpu1, &metrics.gpu2, &metrics.gpu3}) {
+          gpu->temp_c = 100;
+          gpu->usage_pct = 100;
+          gpu->clock_mhz = 3999;
+          gpu->power_w = 1000;
+          gpu->vram_used_gb = 191.9;
+          gpu->vram_total_gb = 192;
+        }
+        metrics.gpu3.label = "An unusually long accelerator model";
+        metrics.nvme0.free_gb = 12345;
+        metrics.nvme0.total_gb = 16000;
+        metrics.ups = {.status = "OL RB", .load_pct = 100, .watts = 1500,
+                       .runtime_min = 999, .battery_pct = 100};
+      }
+      if (config.external_disconnected) {
+        metrics.gpu3 = {.external = true, .label = "External GPU"};
+      }
+      auto image = trofeo::render_dashboard(metrics);
+      if (config.portrait) {
+        trofeo::RgbaImage upright{trofeo::kLogicalWidth, trofeo::kLogicalHeight,
+                                 std::vector<std::uint8_t>(image.pixels.size())};
+        for (int y = 0; y < upright.height; ++y) {
+          for (int x = 0; x < upright.width; ++x) {
+            const auto src = (x * image.width + image.width - 1 - y) * 4;
+            const auto dst = (y * upright.width + x) * 4;
+            std::copy_n(image.pixels.data() + src, 4, upright.pixels.data() + dst);
+          }
+        }
+        image = std::move(upright);
+      }
       const auto jpeg = trofeo::encode_jpeg(image, config.jpeg_quality);
       const auto output = frame_path(config.output, frame, config.frames);
       write_bytes(output, jpeg);

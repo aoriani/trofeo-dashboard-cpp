@@ -92,9 +92,10 @@ std::vector<fs::path> list_dirs(const fs::path& root) {
   if (!fs::is_directory(root, ec)) {
     return out;
   }
-  for (const auto& entry : fs::directory_iterator(root, ec)) {
-    if (!ec && entry.is_directory()) {
-      out.push_back(entry.path());
+  for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code entry_error;
+    if (it->is_directory(entry_error) && !entry_error) {
+      out.push_back(it->path());
     }
   }
   // Stable ordering keeps NVMe/GPU-ish fallback behavior repeatable between
@@ -111,13 +112,14 @@ std::vector<fs::path> list_files(const fs::path& root, std::string_view prefix) 
   if (!fs::is_directory(root, ec)) {
     return out;
   }
-  for (const auto& entry : fs::directory_iterator(root, ec)) {
-    if (ec || !entry.is_regular_file()) {
+  for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code entry_error;
+    if (!it->is_regular_file(entry_error) || entry_error) {
       continue;
     }
-    const auto name = entry.path().filename().string();
+    const auto name = it->path().filename().string();
     if (name.starts_with(prefix)) {
-      out.push_back(entry.path());
+      out.push_back(it->path());
     }
   }
   std::ranges::sort(out);
@@ -275,7 +277,8 @@ struct NvmlGpu {
   // before values are converted into public GpuMetrics.
   std::string label;
   std::string uuid;
-  std::string pci_bus;  // e.g., "0000:81:00.0" from nvmlDeviceGetPciInfo_v3
+  std::string pci_bus;
+  unsigned int index = 0;
   double temp_c = 0.0;
   double usage_pct = 0.0;
   double clock_mhz = 0.0;
@@ -286,14 +289,17 @@ struct NvmlGpu {
 
 class NvmlRuntime {
  public:
-  NvmlRuntime() {
+  NvmlRuntime() = default;
+
+  bool ensure_ready() {
+    if (ready_) return true;
     // Load NVML at runtime instead of linking to it. That keeps this project
     // buildable on systems without NVIDIA headers/libs, while still using NVML
     // when the driver provides libnvidia-ml.so.1 on the target workstation.
-    lib_ = dlopen("libnvidia-ml.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (lib_ == nullptr) lib_ = dlopen("libnvidia-ml.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (lib_ == nullptr) {
-      log_warn("NVML library libnvidia-ml.so.1 not available; GPU metrics will be zero");
-      return;
+      log_debug("NVML unavailable; GPUs disconnected, retrying next sample");
+      return false;
     }
 
     // Resolve only the symbols the dashboard needs. If any are unavailable,
@@ -309,24 +315,26 @@ class NvmlRuntime {
     get_clock_ = symbol<GetClockFn>("nvmlDeviceGetClockInfo");
     get_power_ = symbol<GetPowerFn>("nvmlDeviceGetPowerUsage");
     get_memory_ = symbol<GetMemoryFn>("nvmlDeviceGetMemoryInfo");
+    get_pci_ = symbol<GetPciFn>("nvmlDeviceGetPciInfo_v3");
     if (!(init_ && shutdown_ && get_count_ && get_handle_ && get_name_ && get_uuid_ &&
           get_temp_ && get_util_ && get_clock_ && get_power_ && get_memory_)) {
-      log_warn("NVML symbols incomplete; GPU metrics will be zero");
-      return;
+      log_debug("NVML symbols incomplete; GPUs disconnected");
+      return false;
     }
 
     // nvmlInit_v2 may fail if the driver is not loaded or permissions are not
-    // right. The sensor probe will show zero GPU values in that case.
+    // right. The sensor probe will show No connection in that case.
     if (init_() != 0) {
-      log_warn("nvmlInit_v2 failed; GPU metrics will be zero");
-      return;
+      log_debug("NVML initialization failed; retrying next sample");
+      return false;
     }
     ready_ = true;
+    return true;
   }
 
   ~NvmlRuntime() {
     // Balance nvmlInit_v2 and dlopen. This only runs at process shutdown because
-    // read_nvml_gpus() uses one static NvmlRuntime.
+    // nvml_runtime() uses one static NvmlRuntime.
     if (ready_ && shutdown_ != nullptr) {
       shutdown_();
     }
@@ -342,86 +350,108 @@ class NvmlRuntime {
     // Return an empty vector on NVML failure. Callers already have fallback GPU
     // labels, so missing NVML does not crash the dashboard.
     std::vector<NvmlGpu> out;
-    if (!ready_) {
+    if (!ensure_ready()) {
       return out;
     }
     unsigned int count = 0;
     if (get_count_(&count) != 0) {
-      log_warn("nvmlDeviceGetCount_v2 failed");
+      log_debug("NVML enumeration failed; reconnecting next sample");
+      reset();
       return out;
     }
+    bool reconnect = false;
     for (unsigned int i = 0; i < count; ++i) {
       // NVML index order is used only as fallback. UUID pinning is preferred for
-      // the two fixed RTX PRO cards.
+      // cards that may change enumeration order.
       void* device = nullptr;
       if (get_handle_(i, &device) != 0 || device == nullptr) {
+        reconnect = true;
         continue;
       }
       NvmlGpu gpu;
+      gpu.index = i;
       gpu.label = std::format("GPU {}", i);
 
       std::array<char, 128> name{};
-      // Use the real NVIDIA model name when available; otherwise keep "GPU N".
-      if (get_name_(device, name.data(), name.size()) == 0 && name[0] != '\0') {
-        gpu.label = name.data();
-      }
       std::array<char, 96> uuid{};
-      // UUID is not displayed, but it is how --gpu0/--gpu1 select stable cards.
-      if (get_uuid_(device, uuid.data(), uuid.size()) == 0 && uuid[0] != '\0') {
-        gpu.uuid = uuid.data();
+      // A stale NVML handle may remain after unplugging. Successful identity
+      // reads distinguish a usable card from a cached enumeration entry.
+      if (get_name_(device, name.data(), name.size()) != 0 ||
+          get_uuid_(device, uuid.data(), uuid.size()) != 0 || uuid[0] == '\0') {
+        reconnect = true;
+        continue;
       }
+      if (name[0] != '\0') gpu.label = name.data();
+      gpu.uuid = uuid.data();
 
-      // Get PCI bus info for more reliable GPU ordering. NVML returns format like "0000:81:00.0"
-      using GetPciFn = int (*)(void*, void*);  // nvmlPciInfo_t is opaque, use void*
-      auto get_pci = symbol<GetPciFn>("nvmlDeviceGetPciInfo_v3");
-      if (get_pci != nullptr) {
-        struct NvmlPciInfo {
-          unsigned int bus_id_len;
-          char bus_id[128];
-        };
-        NvmlPciInfo pci_info{};
-        if (get_pci(device, &pci_info) == 0 && pci_info.bus_id[0] != '\0') {
-          // Extract just the bus:device.function part (e.g., "E1:00.0" -> ":E1:00.0")
-          std::string full_id(pci_info.bus_id);
-          // NVML format is "domain:bus:device.function", we want to match user input
-          gpu.pci_bus = full_id;
-        }
+      PciInfo pci{};
+      if (get_pci_ && get_pci_(device, &pci) == 0) {
+        gpu.pci_bus = pci.bus_id;
       }
+      bool lost = false;
+      const auto readable = [&](int rc) {
+        // NVML_ERROR_GPU_IS_LOST / RESET_REQUIRED / UNKNOWN. Unsupported
+        // individual sensors can still return zero on an otherwise live card.
+        if (rc == 15 || rc == 16 || rc == 999) lost = true;
+        return rc == 0;
+      };
 
       unsigned int temp = 0;
       // NVML temperature sensor 0 is the standard GPU core temperature.
-      if (get_temp_(device, 0, &temp) == 0) {
+      if (readable(get_temp_(device, 0, &temp))) {
         gpu.temp_c = temp;
       }
       Utilization util{};
       // Only GPU core utilization is displayed. Memory controller utilization is
       // not currently worth a line on the small LCD.
-      if (get_util_(device, &util) == 0) {
+      if (readable(get_util_(device, &util))) {
         gpu.usage_pct = util.gpu;
       }
       unsigned int clock = 0;
       // Clock type 0 corresponds to graphics clock for the NVML versions this
       // dashboard targets.
-      if (get_clock_(device, 0, &clock) == 0) {
+      if (readable(get_clock_(device, 0, &clock))) {
         gpu.clock_mhz = clock;
       }
       unsigned int milliwatts = 0;
       // NVML reports power in milliwatts; display wants watts.
-      if (get_power_(device, &milliwatts) == 0) {
+      if (readable(get_power_(device, &milliwatts))) {
         gpu.power_w = static_cast<double>(milliwatts) / 1000.0;
       }
       Memory memory{};
       // Convert bytes to decimal GB for consistency with GPU marketing capacity.
-      if (get_memory_(device, &memory) == 0) {
+      if (readable(get_memory_(device, &memory))) {
         gpu.vram_used_gb = static_cast<double>(memory.used) / 1'000'000'000.0;
         gpu.vram_total_gb = static_cast<double>(memory.total) / 1'000'000'000.0;
       }
+      if (lost) {
+        reconnect = true;
+        continue;
+      }
       out.push_back(std::move(gpu));
     }
+    if (reconnect) reset();
     return out;
   }
 
+  // Re-enumerate on the next sample after a configured card disappears.
+  void reset() {
+    if (ready_) shutdown_();
+    ready_ = false;
+  }
+
  private:
+  // ABI of nvmlPciInfo_t for nvmlDeviceGetPciInfo_v3. Keep NVML optional at
+  // build time while respecting the full legacy prefix and modern bus ID.
+  struct PciInfo {
+    char bus_id_legacy[16];
+    unsigned int domain, bus, device, device_id, subsystem_id;
+    char bus_id[32];
+  };
+  static_assert(sizeof(PciInfo) == 68);
+  using GetPciFn = int (*)(void*, PciInfo*);
+  GetPciFn get_pci_ = nullptr;
+
   struct Utilization {
     unsigned int gpu = 0;
     unsigned int memory = 0;
@@ -467,45 +497,40 @@ class NvmlRuntime {
   GetMemoryFn get_memory_ = nullptr;
 };
 
-std::vector<NvmlGpu> read_nvml_gpus() {
-  // Static runtime means NVML is initialized once and reused for every sample.
-  // That avoids expensive init/shutdown cycles in the frame loop.
+NvmlRuntime& nvml_runtime() {
+  // Reuse NVML while healthy; reset on lost devices or a missing external pin
+  // so the next sample can discover a newly available card.
   static NvmlRuntime nvml;
-  return nvml.read_all();
+  return nvml;
 }
 
-// Normalize PCI bus ID to match NVML format. NVML returns addresses like ":E1:00.0" or ":01:00.0".
-// User input can be "E1:00.0", "0000:E1:00.0", or any variant - we normalize all to match the user's intended bus.
-bool matches_pci_address(const std::string& nvml_pci_bus, std::string_view target) {
-  // NVML format is typically ":XX:YY.Z" (no domain prefix shown by default on newer drivers)
-  // User can provide various formats: "E1:00.0", "0000:E1:00.0", etc.
+// Parse both short and domain-qualified addresses, preserving nonzero PCI
+// domains and treating hex letters case-insensitively. NVML uses eight domain
+// digits; lspci commonly uses four.
+std::optional<std::array<unsigned int, 4>> parse_pci_address(std::string_view value) {
+  std::array<unsigned int, 4> result{};
+  const auto first = value.find(':');
+  const auto last = value.rfind(':');
+  const auto dot = value.find('.');
+  if (first == value.npos || dot == value.npos || dot <= last) return std::nullopt;
+  const auto hex = [](std::string_view part, unsigned int& out) {
+    if (part.empty()) return false;
+    const auto [ptr, ec] = std::from_chars(part.data(), part.data() + part.size(), out, 16);
+    return ec == std::errc{} && ptr == part.data() + part.size();
+  };
+  if (first != last && !hex(value.substr(0, first), result[0])) return std::nullopt;
+  const auto bus_start = first == last ? 0 : first + 1;
+  if (!hex(value.substr(bus_start, last - bus_start), result[1]) ||
+      !hex(value.substr(last + 1, dot - last - 1), result[2]) ||
+      !hex(value.substr(dot + 1), result[3]) ||
+      result[1] > 255 || result[2] > 31 || result[3] > 7) return std::nullopt;
+  return result;
+}
 
-  // Remove leading colon from NVML if present for comparison
-  std::string nvml_normalized = nvml_pci_bus;
-  if (!nvml_normalized.empty() && nvml_normalized[0] == ':') {
-    nvml_normalized.erase(0, 1);  // ":E1:00.0" -> "E1:00.0"
-  }
-
-  // Also normalize the target - remove leading zeros from domain if present
-  std::string target_normalized;
-  if (target.find(':') != std::string::npos) {
-    // If user provided format like "0000:E1:00.0", extract just bus:device.function
-    auto first_colon = target.find(':');
-    // Check if what's before the colon looks like a domain (4 hex digits)
-    std::string prefix = std::string(target.substr(0, first_colon));
-    bool is_four_hex_digits = prefix.length() == 4 &&
-        std::all_of(prefix.begin(), prefix.end(), [](char c){ return std::isxdigit(c); });
-
-    if (is_four_hex_digits) {
-      // User provided "0000:E1:00.0" - extract just "E1:00.0"
-      target_normalized = std::string(target.substr(first_colon + 1));
-    } else {
-      // User already provided bus:device.function format like "E1:00.0"
-      target_normalized = std::string(target);
-    }
-  }
-
-  return nvml_normalized == target_normalized;
+bool matches_pci_address(const std::string& address, std::string_view target) {
+  const auto left = parse_pci_address(address);
+  const auto right = parse_pci_address(target);
+  return left && right && *left == *right;
 }
 
 // Match GPU by either UUID or PCI address.
@@ -538,13 +563,15 @@ GpuMetrics pick_gpu(const std::vector<NvmlGpu>& gpus, const std::string& id, std
       }
     }
     if (chosen == nullptr) {
-      log_warn(std::format("configured GPU ID {} not found; falling back to index {}", id, index));
+      // Never substitute another card when the external GPU is absent.
+      return {.label = std::format("GPU {}", index)};
     }
   }
 
-  if (chosen == nullptr && index < gpus.size()) {
-    // Fallback for early bring-up before IDs are known.
-    chosen = &gpus[index];
+  if (id.empty()) {
+    for (const auto& gpu : gpus) {
+      if (gpu.index == index) { chosen = &gpu; break; }
+    }
   }
 
   if (chosen == nullptr) {
@@ -553,6 +580,8 @@ GpuMetrics pick_gpu(const std::vector<NvmlGpu>& gpus, const std::string& id, std
   }
 
   return {
+      .connected = true,
+      .uuid = chosen->uuid,
       .label = chosen->label,
       .temp_c = chosen->temp_c,
       .usage_pct = chosen->usage_pct,
@@ -885,16 +914,14 @@ struct Ddr5Metrics read_ddr5() {
   Ddr5Metrics ddr{};
 
   // Find all spd5118 hwmon devices under /sys/class/hwmon/
-  std::error_code ec;
   std::size_t found = 0;
 
-  for (const auto& entry : fs::directory_iterator("/sys/class/hwmon", ec)) {
-    if (ec || !entry.is_directory()) continue;
-
-    const auto name_path = entry.path() / "name";
+  // GPU unplug can remove unrelated hwmon entries during this scan.
+  for (const auto& directory : list_dirs("/sys/class/hwmon")) {
+    const auto name_path = directory / "name";
     if (auto name = read_text(name_path); name.has_value() && *name == "spd5118") {
       // Found an spd5118 hwmon device - read temp1_input from it.
-      const auto temp_path = entry.path() / "temp1_input";
+      const auto temp_path = directory / "temp1_input";
       if (auto temp_milli = read_milli_value(temp_path); temp_milli.has_value()) {
         if (found == 0) ddr.dimm0_c = *temp_milli;
         else if (found == 1) ddr.dimm1_c = *temp_milli;
@@ -924,14 +951,18 @@ MetricsSnapshot LinuxSensors::read() {
       .power_w = cpu_power_w(),
   };
 
-  // NVML discovery returns every NVIDIA GPU. Pick the three dashboard cards by
+  // NVML discovery returns every NVIDIA GPU. Pick the four dashboard cards by
   // ID (PCI address or UUID) when configured, otherwise by current NVML index.
-  const auto gpus = read_nvml_gpus();
+  auto& nvml = nvml_runtime();
+  const auto gpus = nvml.read_all();
 
   // Priority: gpuX_id takes precedence over gpuX_uuid for backwards compatibility.
   m.gpu0 = pick_gpu(gpus, !config_.gpu0_id.empty() ? config_.gpu0_id : config_.gpu0_uuid, 0);
   m.gpu1 = pick_gpu(gpus, !config_.gpu1_id.empty() ? config_.gpu1_id : config_.gpu1_uuid, 1);
   m.gpu2 = pick_gpu(gpus, !config_.gpu2_id.empty() ? config_.gpu2_id : config_.gpu2_uuid, 2);
+  m.gpu3 = pick_gpu(gpus, config_.gpu3_id, 3);
+  m.gpu3.external = !config_.gpu3_id.empty();
+  if (m.gpu3.external && !m.gpu3.connected) nvml.reset();
 
   // Read NVMe drive labels from sysfs model (T705/T710).
   const auto nvmes = nvme_block_devices();
@@ -956,11 +987,12 @@ MetricsSnapshot LinuxSensors::read() {
   // while still showing whether each subsystem is producing non-zero data.
   log_trace(std::format(
       "metrics cpu={:.0f}C/{:.0f}% gpu0={:.0f}C/{:.0f}% gpu1={:.0f}C/{:.0f}% gpu2={:.0f}C/{:.0f}% "
-      "nvme0={:.0f}C nvme1={:.0f}C ups={} {:.0f}W",
+      "gpu3={} {:.0f}C/{:.0f}% nvme0={:.0f}C nvme1={:.0f}C ups={} {:.0f}W",
       m.cpu.temp_c, m.cpu.usage_pct,
       m.gpu0.temp_c, m.gpu0.usage_pct,
       m.gpu1.temp_c, m.gpu1.usage_pct,
       m.gpu2.temp_c, m.gpu2.usage_pct,
+      m.gpu3.connected ? "connected" : "No connection", m.gpu3.temp_c, m.gpu3.usage_pct,
       m.nvme0.temp_c, m.nvme1.temp_c,
       m.ups.status, m.ups.watts));
   return m;

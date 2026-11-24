@@ -3,181 +3,152 @@
 #include <cairo.h>
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
 namespace trofeo {
 namespace {
 
-// This renderer is intentionally immediate-mode: every frame is redrawn from
-// scratch into a Cairo image surface. That is simpler than keeping widget state
-// and is fast enough for a small LCD refreshed every second or two.
 using SurfacePtr = std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)>;
 using CairoPtr = std::unique_ptr<cairo_t, decltype(&cairo_destroy)>;
+struct Color { double r, g, b; };
+constexpr Color kWhite{242, 246, 252};
+constexpr Color kMuted{157, 172, 191};
+constexpr Color kBlue{70, 194, 246};
+constexpr Color kAmber{244, 184, 84};
+constexpr double kLeft = 18, kRight = 444, kTextLeft = 36, kTextRight = 426;
+constexpr double kGap = 14;
+constexpr double kGpuHeight = 232;
+// 96px header + all cards + seven 14px gutters + 22px bottom margin.
+static_assert(96 + 184 + 128 + 4 * 232 + 224 + 240 + 7 * 14 + 22 == kLogicalHeight);
 
-// Cairo reports many failures lazily through a status code rather than by
-// throwing. Check after creating key objects so failures are explicit.
 void check_status(cairo_status_t status, const char* context) {
-  // Cairo functions often return an object even if creation failed. The status
-  // check turns those lazy errors into normal C++ exceptions with context.
   if (status != CAIRO_STATUS_SUCCESS) {
     throw std::runtime_error(std::string(context) + ": " + cairo_status_to_string(status));
   }
 }
 
-// Small printf-style helper for dashboard values. This keeps the drawing code
-// readable without pulling in a formatting dependency.
 std::string fmt(const char* pattern, double value) {
-  // std::format is great for general formatting, but printf-style "%.0f" is
-  // compact for display values and keeps the layout code easy to scan.
+  if (!std::isfinite(value)) return "--";
   char buf[128];
   std::snprintf(buf, sizeof(buf), pattern, value);
-  return std::string(buf);
+  return buf;
 }
 
-// The rest of the renderer thinks in 0-255 RGB values because that is easier to
-// tune by hand. Cairo expects normalized 0.0-1.0 values.
-void set_rgb(cairo_t* cr, double r, double g, double b) {
-  // Use RGB, not RGBA, for most text. The final image is JPEG, so transparency
-  // gives no real benefit for foreground glyphs.
-  cairo_set_source_rgb(cr, r / 255.0, g / 255.0, b / 255.0);
+void color(cairo_t* cr, Color c, double alpha = 1.0) {
+  cairo_set_source_rgba(cr, c.r / 255, c.g / 255, c.b / 255, alpha);
 }
 
-// Draw a single text run. This deliberately uses Cairo's toy text API for now:
-// simple, dependency-light, and enough for a fixed dashboard. If you later want
-// better font fallback/shaping, replace this with PangoCairo.
-void text(cairo_t* cr, double x, double y, const std::string& value,
-          double size, bool bold = false) {
-  // Cairo positions text at the baseline, not the top-left corner. All y values
-  // in this file were chosen with that baseline behavior in mind.
+// Measure actual ink, then fit within a reserved column. Right-aligned values
+// cannot collide with labels, including long model names and four-digit values.
+void text(cairo_t* cr, double left, double right, double baseline,
+          const std::string& value, double size, Color ink = kWhite,
+          bool bold = false, bool align_right = false) {
   cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
                          bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+  std::string shown = value;
   cairo_set_font_size(cr, size);
-  cairo_move_to(cr, x, y);
-  cairo_show_text(cr, value.c_str());
-}
-
-// A panel is just a translucent rectangle plus a heading. No gradients or
-// effects: the goal is readable machine status, not a fancy theme engine.
-void panel(cairo_t* cr, double y, double height, const char* title, double r, double g, double b) {
-  // Panel geometry is fixed-width because the LCD has a fixed physical size.
-  // The 18 px margin gives a little breathing room after rotation/JPEG scaling.
-  cairo_set_source_rgba(cr, r / 255.0, g / 255.0, b / 255.0, 0.18);
-  cairo_rectangle(cr, 18, y, kLogicalWidth - 36, height);
-  cairo_fill(cr);
-  set_rgb(cr, r, g, b);
-  text(cr, 34, y + 48, title, 34, true);
-}
-
-
-// Draw a label/value pair using standard font sizes.
-void metric(cairo_t* cr, double x, double y, const char* label,
-            const std::string& value) {
-  // Values start at x + 142. That spacing is the key layout constraint: labels
-  // should stay short enough that they never collide with the value column.
-  set_rgb(cr, 156, 168, 184);
-  text(cr, x, y, label, 24, false);
-  set_rgb(cr, 242, 246, 252);
-  text(cr, x + 142, y, value.c_str(), 26, true);
-}
-
-// Convert NUT UPS status codes to human-readable strings.
-std::string ups_status_human(const std::string& raw) {
-  // Common NUT status values: https://networkupstools.org/docs/developer-guide.chunked/ar01s04.html
-  if (raw == "OL") return "On Line";
-  if (raw == "OB") return "On Battery";
-  if (raw == "OVER") return "Overload";
-  if (raw == "LB") return "Low Battery";
-  if (raw == "HB") return "High Battery";
-  if (raw == "RB") return "Replace Battery";
-  if (raw == "CHRG") return "Charging";
-  if (raw == "BYPASS") return "On Bypass";
-  if (raw == "CAL") return "Calibration";
-  if (raw == "OFF") return "Off Line";
-  if (raw == "UNKNOWN" || raw.empty()) return "Unknown";
-  // Fallback: show as-is for unrecognized codes.
-  return raw;
-}
-
-// Simplify GPU name like "NVIDIA RTX PRO 5000 72GB Blackwell" → "RTX 5000".
-std::string simplify_gpu_name(const std::string& full) {
-  // Look for RTX <series> pattern and extract it.
-  if (auto pos = full.find("RTX"); pos != std::string::npos) {
-    auto end = full.find(" ", pos + 3);
-    if (end == std::string::npos) {
-      return "RTX";  // No series found after RTX, just show RTX.
+  cairo_text_extents_t ext{};
+  cairo_text_extents(cr, shown.c_str(), &ext);
+  if (ext.width > right - left) {
+    size = std::max(18.0, size * (right - left) / ext.width);
+    cairo_set_font_size(cr, size);
+    cairo_text_extents(cr, shown.c_str(), &ext);
+    auto prefix = shown;
+    while (ext.width > right - left && !prefix.empty()) {
+      // Trim whole UTF-8 codepoints, not individual continuation bytes.
+      auto last = prefix.size() - 1;
+      while (last > 0 && (static_cast<unsigned char>(prefix[last]) & 0xc0) == 0x80) --last;
+      prefix.resize(last);
+      shown = prefix + "...";
+      cairo_text_extents(cr, shown.c_str(), &ext);
     }
-    std::string series = full.substr(pos + 4, end - pos - 4);
-    // Remove non-numeric suffixes like PRO.
-    if (series.find("PRO") != std::string::npos) {
-      series.erase(series.find("PRO"), 3);
-      while (!series.empty() && !std::isdigit(static_cast<unsigned char>(series.back()))) {
-        series.pop_back();
-      }
-    }
-    // Now find the model number (digits after RTX).
-    auto num_start = end;
-    while (num_start < full.size() && !std::isdigit(static_cast<unsigned char>(full[num_start]))) {
-      ++num_start;
-    }
-    if (num_start >= full.size()) {
-      return "RTX";  // No number found.
-    }
-    auto num_end = num_start + 1;
-    while (num_end < full.size() && std::isdigit(static_cast<unsigned char>(full[num_end]))) {
-      ++num_end;
-    }
-    std::string model_num = full.substr(num_start, num_end - num_start);
-    return "RTX " + model_num;
   }
-  // Fallback: truncate if too long.
-  if (full.size() > 16) {
-    return full.substr(0, 14) + "...";
-  }
-  return full;
+  color(cr, ink);
+  const double x = align_right ? right - ext.width - ext.x_bearing : left - ext.x_bearing;
+  cairo_move_to(cr, x, baseline);
+  cairo_show_text(cr, shown.c_str());
 }
 
-// Shared GPU panel renderer with larger fonts for better readability.
-void gpu_panel(cairo_t* cr, double y, const GpuMetrics& gpu,
-               const char* fallback, double r, double g, double b) {
-  // Show simplified GPU name like "RTX 5000" instead of full model string.
-  std::string short_title = gpu.label.empty() ? fallback : simplify_gpu_name(gpu.label);
-
-  cairo_set_source_rgba(cr, r / 255.0, g / 255.0, b / 255.0, 0.18);
-  cairo_rectangle(cr, 18, y, kLogicalWidth - 36, 240);
+void panel(cairo_t* cr, double y, double height, const std::string& title, Color accent) {
+  constexpr double radius = 10;
+  constexpr double pi = 3.14159265358979323846;
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, kRight - radius, y + radius, radius, -pi / 2, 0);
+  cairo_arc(cr, kRight - radius, y + height - radius, radius, 0, pi / 2);
+  cairo_arc(cr, kLeft + radius, y + height - radius, radius, pi / 2, pi);
+  cairo_arc(cr, kLeft + radius, y + radius, radius, pi, 3 * pi / 2);
+  cairo_close_path(cr);
+  color(cr, accent, 0.11);
+  cairo_fill_preserve(cr);
+  color(cr, accent, 0.25);
+  cairo_set_line_width(cr, 1);
+  cairo_stroke(cr);
+  color(cr, accent);
+  cairo_rectangle(cr, kLeft, y + 20, 3, 22);
   cairo_fill(cr);
-  set_rgb(cr, r, g, b);
-  text(cr, 34, y + 42, short_title.c_str(), 30, true);
-
-  // GPU metrics with larger fonts (label=22px, value=26px). Value column at x+142.
-  auto gpu_metric = [&](double by, const char* label, const std::string& val) {
-    set_rgb(cr, 156, 168, 184);
-    text(cr, 34, y + by, label, 22, false);
-    set_rgb(cr, 242, 246, 252);
-    text(cr, 176, y + by, val.c_str(), 26, true);
-  };
-
-  gpu_metric(82, "TEMP", fmt("%.0f C", gpu.temp_c));
-  gpu_metric(118, "LOAD", fmt("%.0f %%", gpu.usage_pct));
-  gpu_metric(154, "CLOCK", fmt("%.0f MHz", gpu.clock_mhz));
-  gpu_metric(190, "POWER", fmt("%.0f W", gpu.power_w));
-  gpu_metric(226, "VRAM", fmt("%.1f", gpu.vram_used_gb) + "/" + fmt("%.0f GB", gpu.vram_total_gb));
-
+  text(cr, kTextLeft, kTextRight, y + 40, title, 27, accent, true);
 }
 
-// The most important transform in the program:
-//
-//   1. Draw the dashboard upright in portrait coordinates: 462x1920.
-//   2. Rotate that complete image into the Trofeo's required landscape buffer:
-//      1920x462.
-//   3. JPEG-encode and send that landscape buffer.
-//
-// This avoids per-text rotation. Every label is drawn normally, which makes
-// layout math easy. If the text appears upside down on the physical screen,
-// change the dst_x/dst_y mapping here to rotate the opposite direction.
+void metric(cairo_t* cr, double baseline, const std::string& label,
+            const std::string& value, double size = 27) {
+  text(cr, kTextLeft, 164, baseline, label, 21, kMuted);
+  text(cr, 180, kTextRight, baseline, value, size, kWhite, true, true);
+}
+
+std::string gpu_name(const std::string& full) {
+  if (const auto rtx = full.find("RTX"); rtx != std::string::npos) {
+    const auto start = full.find_first_of("0123456789", rtx);
+    if (start != std::string::npos) {
+      const auto end = full.find_first_not_of("0123456789", start);
+      return "RTX " + full.substr(start, end == std::string::npos ? end : end - start);
+    }
+  }
+  return full.size() > 18 ? full.substr(0, 15) + "..." : full;
+}
+
+std::string ups_status(const std::string& raw) {
+  std::istringstream stream(raw);
+  std::string token;
+  bool online = false, battery = false, charging = false;
+  while (stream >> token) {
+    if (token == "LB") return "Low battery";
+    if (token == "OVER") return "Overload";
+    if (token == "RB") return "Replace battery";
+    if (token == "OB") battery = true;
+    if (token == "OL" || token == "ONLINE") online = true;
+    if (token == "CHRG") charging = true;
+  }
+  if (battery) return "On battery";
+  if (charging) return "Charging";
+  if (online) return "On line";
+  return raw.empty() || raw == "unknown" ? "No connection" : raw;
+}
+
+void gpu_panel(cairo_t* cr, double y, const GpuMetrics& gpu, int slot, Color accent) {
+  const auto title = gpu.external ? "EXTERNAL" : "GPU " + std::to_string(slot);
+  panel(cr, y, kGpuHeight, title, gpu.connected ? accent : kMuted);
+  if (!gpu.connected) {
+    // Keep the slot's footprint stable when hotplugging: the storage/UPS cards
+    // never jump, and no stale or misleading zero-valued GPU metrics appear.
+    text(cr, kTextLeft + 20, kTextRight - 20, y + 126, "No connection", 30, kAmber, true);
+    text(cr, kTextLeft + 20, kTextRight - 20, y + 163, "Telemetry unavailable", 20, kMuted);
+    return;
+  }
+  text(cr, 208, kTextRight, y + 40, gpu_name(gpu.label), 23, accent, false, true);
+  metric(cr, y + 80, "TEMP", fmt("%.0f C", gpu.temp_c));
+  metric(cr, y + 112, "LOAD", fmt("%.0f %%", gpu.usage_pct));
+  metric(cr, y + 144, "CLOCK", fmt("%.0f MHz", gpu.clock_mhz));
+  metric(cr, y + 176, "POWER", fmt("%.0f W", gpu.power_w));
+  metric(cr, y + 208, "VRAM", fmt("%.1f", gpu.vram_used_gb) + " / " + fmt("%.0f GB", gpu.vram_total_gb));
+}
+
 RgbaImage rotate_portrait_to_native(cairo_surface_t* portrait) {
   // Make Cairo commit pending drawing commands before raw byte access. Without
   // this flush, the surface memory may not contain the latest text/rectangles.
@@ -223,82 +194,71 @@ RgbaImage rotate_portrait_to_native(cairo_surface_t* portrait) {
 }  // namespace
 
 RgbaImage render_dashboard(const MetricsSnapshot& m) {
-  // MetricsSnapshot is already normalized by the sensor layer. The renderer
-  // should never inspect /proc, NVML, sysfs, or USB. It only turns numbers into
-  // pixels.
-  // Create the portrait drawing surface. Everything below this point uses
-  // logical portrait coordinates: x is 0..461, y is 0..1919.
-  SurfacePtr surface(
-      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kLogicalWidth, kLogicalHeight),
-      cairo_surface_destroy);
+  SurfacePtr surface(cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                               kLogicalWidth, kLogicalHeight),
+                     cairo_surface_destroy);
   check_status(cairo_surface_status(surface.get()), "create cairo surface");
-  CairoPtr cr(cairo_create(surface.get()), cairo_destroy);
-  check_status(cairo_status(cr.get()), "create cairo context");
+  CairoPtr context(cairo_create(surface.get()), cairo_destroy);
+  auto* cr = context.get();
+  check_status(cairo_status(cr), "create cairo context");
+  color(cr, {8, 12, 20});
+  cairo_paint(cr);
 
-  // Solid dark background. The LCD receives a JPEG, so avoid alpha-heavy
-  // effects and tiny contrast details that would compress poorly.
-  set_rgb(cr.get(), 8, 12, 20);
-  cairo_paint(cr.get());
+  text(cr, kTextLeft, kTextRight, 48, "WORKSTATION", 36, kWhite, true);
+  const int connected = m.gpu0.connected + m.gpu1.connected + m.gpu2.connected + m.gpu3.connected;
+  text(cr, kTextLeft, kTextRight, 77,
+       std::to_string(connected) + " / 4 GPUs connected", 18, kMuted);
 
-  // Header at the top of the physical portrait screen.
-  set_rgb(cr.get(), 234, 242, 255);
-  text(cr.get(), 28, 70, "WORKSTATION", 42, true);
+  double y = 96;
+  panel(cr, y, 184, "CPU", kBlue);
+  metric(cr, y + 76, "TEMP", fmt("%.0f C", m.cpu.temp_c));
+  metric(cr, y + 106, "LOAD", fmt("%.0f %%", m.cpu.usage_pct));
+  metric(cr, y + 136, "CLOCK", fmt("%.0f MHz", m.cpu.clock_mhz));
+  metric(cr, y + 166, "POWER", fmt("%.0f W", m.cpu.power_w));
 
-  // Each section is placed by absolute y coordinate. Since this is a personal
-  // dashboard for one fixed LCD, hardcoded positions are simpler than a layout
-  // engine and easier to adjust by eye.
+  y += 184 + kGap;
+  panel(cr, y, 128, "MEMORY", {120, 200, 220});
+  metric(cr, y + 78, "AVAILABLE", m.memory.total_gb > 0
+      ? fmt("%.0f", m.memory.available_gb) + " / " + fmt("%.0f GiB", m.memory.total_gb)
+      : "--");
+  std::string dimms = "--";
+  if (m.ddr5.dimm0_c > 0 || m.ddr5.dimm1_c > 0) {
+    dimms = (m.ddr5.dimm0_c > 0 ? fmt("%.0f", m.ddr5.dimm0_c) : "--") +
+        " / " + (m.ddr5.dimm1_c > 0 ? fmt("%.0f C", m.ddr5.dimm1_c) : "-- C");
+  }
+  metric(cr, y + 110, "DDR5", dimms);
 
-  // CPU panel (y=108) - height: 260px
-  panel(cr.get(), 108, 260, "CPU", 50, 197, 255);
-  metric(cr.get(), 34, 216, "TEMP", fmt("%.0f C", m.cpu.temp_c));
-  metric(cr.get(), 34, 258, "LOAD", fmt("%.0f %%", m.cpu.usage_pct));
-  metric(cr.get(), 34, 300, "CLOCK", fmt("%.0f MHz", m.cpu.clock_mhz));
-  metric(cr.get(), 34, 342, "POWER", fmt("%.0f W", m.cpu.power_w));
-
-  // Memory panel (y=390) - height: 162px (fits RAM + DDR5 with proper spacing), ~30px gap from CPU
-  if (m.memory.total_gb > 0 || m.ddr5.dimm0_c > 0 || m.ddr5.dimm1_c > 0) {
-    panel(cr.get(), 390, 162, "MEMORY", 120, 200, 220);
-    if (m.memory.total_gb > 0) {
-      metric(cr.get(), 34, 504, "RAM",
-             fmt("%.0f", m.memory.available_gb) + "/" + fmt("%.0fGB", m.memory.total_gb));
-    }
-    if (m.ddr5.dimm0_c > 0 && m.ddr5.dimm1_c > 0) {
-      metric(cr.get(), 34, 546, "DDR5",
-             fmt("%.0f", m.ddr5.dimm0_c) + "/" + fmt("%.0fC", m.ddr5.dimm1_c));
-    } else if (m.ddr5.dimm0_c > 0) {
-      metric(cr.get(), 34, 546, "DDR5", fmt("%.0fC", m.ddr5.dimm0_c));
-    }
+  y += 128 + kGap;
+  const std::array<const GpuMetrics*, 4> gpus{&m.gpu0, &m.gpu1, &m.gpu2, &m.gpu3};
+  const std::array<Color, 4> accents{{{68, 215, 182}, {179, 151, 255}, {222, 140, 210}, {255, 182, 103}}};
+  for (int slot = 0; slot < 4; ++slot) {
+    gpu_panel(cr, y, *gpus[slot], slot, accents[slot]);
+    y += kGpuHeight + kGap;
   }
 
-  // GPUs: y=580, y=850, y=1120 (after memory panel + gap)
-  gpu_panel(cr.get(), 580, m.gpu0, "GPU 0", 68, 215, 182);
-  gpu_panel(cr.get(), 850, m.gpu1, "GPU 1", 179, 136, 255);
-  gpu_panel(cr.get(), 1120, m.gpu2, "GPU 2", 200, 100, 220);
+  panel(cr, y, 224, "STORAGE", {237, 192, 85});
+  const auto storage_rows = [&](double top, const StorageMetrics& storage, const char* fallback) {
+    metric(cr, top, storage.label.empty() ? fallback : storage.label,
+           storage.temp_c > 0 ? fmt("%.0f C", storage.temp_c) : "--");
+    metric(cr, top + 32, "FREE", storage.total_gb > 0
+        ? fmt("%.0f", storage.free_gb) + " / " + fmt("%.0f GB", storage.total_gb) : "--", 25);
+  };
+  storage_rows(y + 80, m.nvme0, "NVME 0");
+  color(cr, kMuted, 0.15);
+  cairo_rectangle(cr, kTextLeft, y + 132, kTextRight - kTextLeft, 1);
+  cairo_fill(cr);
+  storage_rows(y + 166, m.nvme1, "NVME 1");
 
-  // Storage panel (y=1380) - height: 240px
-  panel(cr.get(), 1380, 240, "STORAGE", 247, 181, 1);
-  metric(cr.get(), 34, 1488, m.nvme0.label.c_str(),
-         fmt("%.0f C", m.nvme0.temp_c));
-  metric(cr.get(), 34, 1530, "FREE", fmt("%.0f", m.nvme0.free_gb) + "/" +
-         fmt("%.0f GB", m.nvme0.total_gb));
-  metric(cr.get(), 34, 1572, m.nvme1.label.c_str(),
-         fmt("%.0f C", m.nvme1.temp_c));
-  metric(cr.get(), 34, 1614, "FREE", fmt("%.0f", m.nvme1.free_gb) + "/" +
-         fmt("%.0f GB", m.nvme1.total_gb));
+  y += 224 + kGap;
+  panel(cr, y, 240, "UPS", {137, 166, 201});
+  metric(cr, y + 80, "STATUS", ups_status(m.ups.status), 25);
+  const bool has_ups = !m.ups.status.empty() && m.ups.status != "unknown";
+  metric(cr, y + 112, "BATTERY", has_ups ? fmt("%.0f %%", m.ups.battery_pct) : "--");
+  metric(cr, y + 144, "LOAD", has_ups ? fmt("%.0f %%", m.ups.load_pct) : "--");
+  metric(cr, y + 176, "POWER", has_ups ? fmt("%.0f W", m.ups.watts) : "--");
+  metric(cr, y + 208, "RUNTIME", has_ups ? fmt("%.0f min", m.ups.runtime_min) : "--");
 
-  // UPS panel (y=1652) - height: 240px
-  if (m.ups.status != "unknown" && !m.ups.status.empty()) {
-    panel(cr.get(), 1652, 240, "UPS", 110, 130, 150);
-    // Compressed spacing: metrics start at y+108 with 32px gap instead of 42px
-    metric(cr.get(), 34, 1760, "STATUS", ups_status_human(m.ups.status));
-    metric(cr.get(), 34, 1792, "BATT", fmt("%.0f%%", m.ups.battery_pct));
-    metric(cr.get(), 34, 1824, "LOAD", fmt("%.0f%%", m.ups.load_pct));
-    metric(cr.get(), 34, 1856, "WATTS", fmt("%.0f W", m.ups.watts));
-    metric(cr.get(), 34, 1888, "RUNTIME", fmt("%.0f min", m.ups.runtime_min));
-  }
-  // Flush makes sure Cairo has written all pending drawing operations into the
-  // image buffer before we read and rotate its raw bytes.
-  cairo_surface_flush(surface.get());
+  check_status(cairo_status(cr), "draw dashboard");
   return rotate_portrait_to_native(surface.get());
 }
 

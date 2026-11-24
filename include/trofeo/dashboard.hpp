@@ -33,7 +33,11 @@ struct CpuMetrics {
 };
 
 struct GpuMetrics {
-  // Human-readable panel title. Empty means the renderer should use GPU 0/1.
+  // Missing devices are distinct from connected devices reporting zero load.
+  bool connected = false;
+  bool external = false;
+  std::string uuid{};
+  // Human-readable model name; the renderer supplies the slot heading.
   std::string label;
   // GPU temperature in Celsius from NVML.
   double temp_c = 0.0;
@@ -77,11 +81,11 @@ struct UpsMetrics {
 };
 
 struct MemoryMetrics {
-  // Total system RAM in decimal GB.
+  // System RAM is reported in GiB, matching /proc/meminfo conversion.
   double total_gb = 0.0;
-  // Used memory (total - available) in decimal GB.
+  // Used memory (total - available) in GiB.
   double used_gb = 0.0;
-  // Available memory estimate from /proc/meminfo in decimal GB.
+  // Available memory estimate from /proc/meminfo in GiB.
   double available_gb = 0.0;
 };
 
@@ -98,6 +102,7 @@ struct MetricsSnapshot {
   GpuMetrics gpu0;
   GpuMetrics gpu1;
   GpuMetrics gpu2;
+  GpuMetrics gpu3;
   StorageMetrics nvme0;
   StorageMetrics nvme1;
   UpsMetrics ups;

@@ -55,6 +55,11 @@ Config parse_args(int argc, char** argv) {
         throw std::runtime_error("--gpu2 requires a UUID or PCI address");
       }
       config.gpu2_id = argv[i];
+    } else if (std::strcmp(arg, "--gpu3") == 0) {
+      if (++i >= argc) {
+        throw std::runtime_error("--gpu3 requires a UUID or PCI address");
+      }
+      config.gpu3_id = argv[i];
     } else if (std::strcmp(arg, "--log-level") == 0) {
       // trace is useful for USB chunking; debug is usually enough for ordinary
       // bring-up; info is the service default.
@@ -73,7 +78,8 @@ Config parse_args(int argc, char** argv) {
       std::cout
           << "trofeo-dashboard [--dry-run] [--preview frame.jpg]\n"
           << "                 [--interval-ms 1500]\n"
-          << "                 [--gpu0 <id>] [--gpu1 <id>] [--gpu2 <id>]\n"
+          << "                 [--gpu0 <id>] [--gpu1 <id>] [--gpu2 <id>] [--gpu3 <id>]\n"
+          << "                       --gpu3 pins the external GPU; missing cards show No connection\n"
           << "                       where <id> is either NVML UUID or PCI address (e.g., 'E1:00.0')\n"
           << "                 [--log-level info] [--log-file /path/to/log]\n";
       std::exit(0);

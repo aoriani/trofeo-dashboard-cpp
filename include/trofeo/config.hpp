@@ -22,11 +22,12 @@ struct Config {
   bool dry_run{false};
   std::filesystem::path preview_path{"trofeo-frame.jpg"};
 
-  // GPU ordering can be pinned by UUID (legacy) or by PCI bus address.
-  // Using pci addresses like "0000:00:e1:00" is more stable across reboots.
+  // A missing pinned GPU stays disconnected; it never falls back to another
+  // device. UUID is preferred for an external card whose PCI address may move.
   std::string gpu0_id{};  // UUID or PCI address (bus:device.function format)
   std::string gpu1_id{};
   std::string gpu2_id{};
+  std::string gpu3_id{};  // Fourth/external GPU, preferably pinned by UUID.
 
   // Legacy UUID fields for backwards compatibility. New installations should use pci_address.
   std::string gpu0_uuid{};

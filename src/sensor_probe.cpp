@@ -59,6 +59,7 @@ void print_help(const char* program) {
       << "  --gpu0 ID           Pin dashboard GPU0 by UUID or PCI address (e.g., 'E1:00.0')\n"
       << "  --gpu1 ID           Pin dashboard GPU1 by UUID or PCI address\n"
       << "  --gpu2 ID           Pin dashboard GPU2 by UUID or PCI address\n"
+      << "  --gpu3 ID           Pin the external GPU by UUID (preferred) or PCI address\n"
       << "  --log-level LEVEL   trace, debug, info, warn, error, off\n"
       << "  --help              Show this help\n\n"
       << "The probe performs one hidden warm-up read first so CPU usage has a\n"
@@ -89,6 +90,8 @@ void print_help(const char* program) {
       config.sensor_config.gpu1_id = std::string{require_value(i, argc, argv, arg)};
     } else if (arg == "--gpu2") {
       config.sensor_config.gpu2_id = std::string{require_value(i, argc, argv, arg)};
+    } else if (arg == "--gpu3") {
+      config.sensor_config.gpu3_id = std::string{require_value(i, argc, argv, arg)};
     } else if (arg == "--log-level") {
       config.sensor_config.log_level =
           trofeo::parse_log_level(require_value(i, argc, argv, arg));
@@ -133,6 +136,11 @@ void print_snapshot(const trofeo::MetricsSnapshot& metrics, int index) {
   const auto print_gpu = [](std::string_view fallback,
                             const trofeo::GpuMetrics& gpu) {
     std::cout << std::format("{} ({})\n", fallback, label_or(gpu.label, "missing"));
+    if (!gpu.connected) {
+      std::cout << "  No connection\n";
+      return;
+    }
+    std::cout << std::format("  uuid           {}\n", gpu.uuid);
     print_metric("temp", gpu.temp_c, "C");
     print_metric("usage", gpu.usage_pct, "%");
     print_metric("clock", gpu.clock_mhz, "MHz");
@@ -145,6 +153,7 @@ void print_snapshot(const trofeo::MetricsSnapshot& metrics, int index) {
   print_gpu("GPU0", metrics.gpu0);
   print_gpu("GPU1", metrics.gpu1);
   print_gpu("GPU2", metrics.gpu2);
+  print_gpu(metrics.gpu3.external ? "GPU3 EXTERNAL" : "GPU3", metrics.gpu3);
 
   const auto print_storage = [](std::string_view fallback,
     const trofeo::StorageMetrics& storage) {

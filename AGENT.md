@@ -1,9 +1,25 @@
 # Agent Handoff Notes
 
 This project is a Linux-only C++26 daemon for one workstation and one
-Thermalright Trofeo Vision 9.16 LCD (`0416:5408`). The Mac development machine
-cannot fully build or validate it because target dependencies and hardware are
-Linux-specific.
+Thermalright Trofeo Vision 9.16 LCD (`0416:5408`). Build and sensor verification can run on the Linux workstation. Physical GPU
+hotplug still depends on the enclosure, firmware, and NVIDIA driver.
+
+## Four-GPU display update
+
+- Four fixed GPU cards fit within the 462×1920 portrait layout; the fourth is
+  labeled EXTERNAL when `--gpu3` is configured.
+- Keep internal slots 0–2 at E1:00.0, 01:00.0, 11:00.0. Pin the external slot by
+  UUID `GPU-20f0d79f-9c7f-8e7e-15c2-b8d2c0c02048` (currently NVIDIA index 2).
+- Missing pinned cards do not fall back to another GPU. Explicit connection
+  state renders “No connection”; NVML initialization/enumeration is retried.
+- NVML PCI-info uses the real v3 ABI, including the 16-byte legacy bus ID and
+  32-byte modern ID. Do not restore the old fabricated length/string layout.
+- Run `ctest --test-dir build --output-on-failure`. GPU tests use fake NVML;
+  layout tests inspect actual Cairo text extents for overlap and clipping.
+- ALWAYS render and visually inspect upright connected/disconnected/stress
+  previews after layout changes. Use `trofeo-render-preview --portrait` with
+  `--external-disconnected` and `--stress` as appropriate. Maintain readable
+  font sizes, 14px gutters, and stable card positions on disconnect.
 
 ## Current State
 
@@ -28,7 +44,7 @@ Implemented:
   - CPU power from hwmon `power*_input` if exposed.
   - NVIDIA GPU metrics through runtime `dlopen("libnvidia-ml.so.1")`.
   - NVMe temps from `/sys/class/nvme/<controller>/hwmon`.
-  - NVMe read/write rates from `/proc/diskstats` deltas.
+  - Mounted NVMe filesystem free/total capacity from mountinfo and statvfs.
   - UPS metrics from first `upsc -l` result.
 
 Still needs target-machine calibration:
@@ -36,7 +52,7 @@ Still needs target-machine calibration:
 - Confirm actual Trofeo USB endpoint/interface behavior.
 - Confirm physical portrait rotation direction; if upside down, adjust
   `rotate_portrait_to_native()` in `src/dashboard.cpp`.
-- Pin the two RTX PRO GPUs by NVML UUID using `--gpu0` and `--gpu1`.
+- Verify all four service GPU pins against `nvidia-smi` if hardware changes.
 - Map `NVME0` / `NVME1` labels to `T705` / `T710` deterministically.
 - Confirm whether Threadripper package power is exposed anywhere useful.
 - Confirm which NUT fields the CyberPower UPS exposes.

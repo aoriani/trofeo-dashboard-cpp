@@ -123,6 +123,7 @@ void print_help(const char* program) {
           },
       .gpu0 =
           trofeo::GpuMetrics{
+              .connected = true,
               .label = "RTX PRO #0",
               .temp_c = 44.0 + step,
               .usage_pct = 35.0 + step * 5.0,
@@ -133,6 +134,7 @@ void print_help(const char* program) {
           },
       .gpu1 =
           trofeo::GpuMetrics{
+              .connected = true,
               .label = "RTX PRO #1",
               .temp_c = 42.0 + step,
               .usage_pct = 30.0 + step * 4.0,
@@ -143,12 +145,25 @@ void print_help(const char* program) {
           },
       .gpu2 =
           trofeo::GpuMetrics{
+              .connected = true,
               .label = "RTX PRO #2",
               .temp_c = 38.0 + step,
               .usage_pct = 20.0 + step * 2.0,
               .clock_mhz = 2150.0,
               .power_w = 210.0 + step * 7.0,
               .vram_used_gb = 14.0 + step,
+              .vram_total_gb = 72.0,
+          },
+      .gpu3 =
+          trofeo::GpuMetrics{
+              .connected = true,
+              .external = true,
+              .label = "RTX PRO 5000",
+              .temp_c = 36.0 + step,
+              .usage_pct = 18.0 + step * 2.0,
+              .clock_mhz = 2150.0,
+              .power_w = 190.0 + step * 7.0,
+              .vram_used_gb = 12.0 + step,
               .vram_total_gb = 72.0,
           },
       .nvme0 =
@@ -175,6 +190,7 @@ void print_help(const char* program) {
               .runtime_min = 18.0,
               .battery_pct = 96.0,
           },
+      .memory = {.total_gb = 128, .used_gb = 74, .available_gb = 54},
       .ddr5 =
           trofeo::Ddr5Metrics{
               .dimm0_c = 36.0 + step * 0.5,

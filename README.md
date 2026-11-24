@@ -5,9 +5,10 @@ A high-performance C++26 hardware monitoring daemon that displays real-time work
 ## Features
 
 - **Real-time Telemetry**: Live updates for all major workstation components
-- **Multi-GPU Support**: Displays metrics for up to 3 discrete GPUs with stable ordering via PCI bus identification
+- **Multi-GPU Support**: Displays metrics for four GPUs: three internal cards plus an optional external card, with stable UUID/PCI pinning
 - **Production-Ready Packaging**: Distributed as Ubuntu `.deb` package with systemd service and udev rules
 - **Hotplug Detection**: Automatically reconnects on USB disconnect/reconnect events
+- **External GPU Presence**: Shows “No connection” when the pinned external GPU is absent or lost; retries discovery without substituting another card
 - **Diagnostic Tools**: Includes sensor probe, display probe, and render preview utilities for troubleshooting
 
 ## Architecture Overview
@@ -119,8 +120,8 @@ The Cairo-based rendering engine produces dashboard frames in a two-stage proces
 
 1. **Logical Portrait Drawing (462 × 1920px)**
    - Each panel drawn upright using Cairo toy text API
-   - Content-driven heights eliminate wasted space
-   - Consistent ~30px gaps between panels
+   - Fixed card heights keep all four GPUs, CPU, memory, storage, and UPS inside the 1920px portrait frame
+   - Consistent 14px gaps, measured text widths, and aligned value columns
 
 2. **Native Rotation**
    - Single-pass pixel rotation converts portrait frame to landscape buffer
@@ -131,7 +132,7 @@ Panel Layout (portrait top-to-bottom):
 - Header ("WORKSTATION")
 - CPU (temperature, load, clock, power)
 - Memory (RAM usage, DDR5 temperatures)
-- GPU panels × 3 (temp, load, clock, power, VRAM)
+- GPU panels × 4 (the fourth is labeled EXTERNAL when pinned) (temp, load, clock, power, VRAM)
 - Storage (device temps, free space)
 - UPS (status, battery, load, watts, runtime)
 
@@ -175,7 +176,8 @@ Reads raw sensor values without rendering or USB access:
 ./build/trofeo-sensor-probe \
     --gpu0 "E1:00.0" \
     --gpu1 "01:00.0" \
-    --gpu2 "11:00.0"
+    --gpu2 "11:00.0" \
+    --gpu3 "GPU-20f0d79f-9c7f-8e7e-15c2-b8d2c0c02048"
 
 # Enable debug logging
 ./build/trofeo-sensor-probe --log-level trace
@@ -216,6 +218,44 @@ Generates preview JPEGs using deterministic fake data:
 ```
 
 Output is a native-format JPEG ready to view on any image viewer—useful for validating dashboard layout without hardware.
+
+### External GPU identity and disconnection
+
+The supplied service keeps the three internal cards at `E1:00.0`, `01:00.0`,
+and `11:00.0` in dashboard slots 0–2. Slot 3 is the external card, pinned to
+`GPU-20f0d79f-9c7f-8e7e-15c2-b8d2c0c02048`. Its current NVIDIA index is 2;
+dashboard slot numbers and NVIDIA indices are separate. UUID pinning survives
+PCI bus renumbering. Adjust these machine-specific pins for another workstation.
+
+Every snapshot records whether each GPU is connected. A missing configured GPU
+**never falls back to another device**. An absent external card, stale handle,
+or GPU-lost error produces **No connection**, clears its old metrics, and keeps
+the other cards running. Discovery is retried so telemetry resumes when Linux
+and the NVIDIA driver expose the card again. This does not change the hardware
+or driver's physical hotplug capabilities. Without pins, the four slots use
+NVIDIA indices 0–3; use the supplied service pins for this workstation.
+
+### Render review and regression checks
+
+Generate upright previews of the actual renderer before installing a layout change:
+
+```bash
+./build/trofeo-render-preview --portrait --output build/connected.jpg
+./build/trofeo-render-preview --portrait --external-disconnected --output build/disconnected.jpg
+./build/trofeo-render-preview --portrait --stress --output build/stress.jpg
+ctest --test-dir build --output-on-failure
+```
+
+`--stress` exercises long labels, full VRAM, four-digit power values, and large
+storage/memory capacities. Inspect the JPEGs as well as running the tests.
+The display still receives the native clockwise-rotated **1920×462** frame;
+`--portrait` is a preview convenience only.
+
+The GPU regression test loads a fake NVML library into the actual sensor path.
+It covers missing-at-startup, driver initialization failure, unplug during a
+sample, cached device enumeration, reconnection, replacement cards, and GPU
+identity stability. The rendering test checks actual Cairo text bounds for
+overlap, clipping, and minimum font size, including disconnected states.
 
 ## Building From Source
 
@@ -320,7 +360,8 @@ ExecStart=/usr/bin/trofeo-dashboard \
     --interval-ms 1500 \
     --gpu0 "E1:00.0" \
     --gpu1 "01:00.0" \
-    --gpu2 "11:00.0"
+    --gpu2 "11:00.0" \
+    --gpu3 "GPU-20f0d79f-9c7f-8e7e-15c2-b8d2c0c02048"
 RestartSec=2
 ```
 
@@ -355,6 +396,7 @@ journalctl -f -u trofeo-dashboard
 | `--gpu0 ID` | GPU 0 pinning: UUID or PCI bus address | None (index-based) |
 | `--gpu1 ID` | GPU 1 pinning: UUID or PCI bus address | None (index-based) |
 | `--gpu2 ID` | GPU 2 pinning: UUID or PCI bus address | None (index-based) |
+| `--gpu3 ID` | Fourth/external GPU pinning; UUID recommended | None (index-based) |
 | `--log-level LEVEL` | trace, debug, info, warn, error, off | info |
 | `--log-file PATH` | Append logs to file | Off |
 
@@ -396,7 +438,7 @@ sudo rm /lib/systemd/system/trofeo-dashboard.service  # if not removed by packag
 - Check for conflicting kernel drivers: `lsmod | grep usb`
 
 **All GPU panels show identical values:**
-- Verify PCI address format in service file (should be like "E1:00.0", not "0000:E1:00.0")
+- Verify GPU pins in the service file. Short, four-digit-domain, and eight-digit-domain PCI addresses are accepted, case-insensitively. UUIDs are also supported.
 - Confirm ordering matches `lspci | grep VGA`:
 
 ```bash
@@ -423,10 +465,11 @@ ExecStart=
 ExecStart=/usr/bin/trofeo-dashboard --interval-ms 2000  # slower updates (every 2s)
 ```
 
-Increase quality for better JPEG image at cost of USB bandwidth:
+Preview higher JPEG quality:
 ```bash
-./build/trofeo-dashboard ... --quality 95
+./build/trofeo-render-preview --quality 95 --output build/quality-95.jpg
 ```
+The daemon currently uses the encoder default quality of 88.
 
 ### Log Levels
 

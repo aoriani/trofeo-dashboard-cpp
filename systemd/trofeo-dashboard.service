@@ -4,8 +4,9 @@ After=multi-user.target
 
 [Service]
 Type=simple
-# GPU ordering: top-to-bottom physical order is E1:00.0, 01:00.0, 11:00.0
-ExecStart=/usr/bin/trofeo-dashboard --interval-ms 1500 --gpu0 "E1:00.0" --gpu1 "01:00.0" --gpu2 "11:00.0"
+# Three internal cards in physical order, followed by the optional external GPU.
+# UUID keeps the external slot stable across PCI bus renumbering.
+ExecStart=/usr/bin/trofeo-dashboard --interval-ms 1500 --gpu0 "E1:00.0" --gpu1 "01:00.0" --gpu2 "11:00.0" --gpu3 "GPU-20f0d79f-9c7f-8e7e-15c2-b8d2c0c02048"
 Restart=always
 RestartSec=2
 

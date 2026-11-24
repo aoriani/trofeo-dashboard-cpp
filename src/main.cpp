@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     }
     trofeo::log_info("starting trofeo-dashboard");
 
-    // LinuxSensors owns all host telemetry: CPU, both GPUs, NVMe, UPS.
+    // LinuxSensors owns all host telemetry, including optional external GPUs.
     // It returns a MetricsSnapshot, which is the only data shape the renderer
     // understands. Keeping this boundary narrow prevents sensor quirks from
     // leaking into drawing or USB code.
