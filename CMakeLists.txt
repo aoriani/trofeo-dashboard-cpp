@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.30)
 
 project(trofeo_dashboard
-  VERSION 0.1.0
+  VERSION 0.1.1
   LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 26)
@@ -200,7 +200,7 @@ install(TARGETS ${TROFEO_INSTALL_TARGETS} RUNTIME DESTINATION bin)
 
 # Install auxiliary production files explicitly from the source tree
 install(FILES systemd/trofeo-dashboard.service DESTINATION lib/systemd/system)
-install(FILES deploy/99-trofeo.rules DESTINATION etc/udev/rules.d)
+install(FILES deploy/99-trofeo.rules DESTINATION lib/udev/rules.d)
 
 # --- CPack Configuration for Ubuntu (.deb) ---
 set(CPACK_PACKAGE_NAME "trofeo-dashboard")
@@ -209,10 +209,16 @@ set(CPACK_PACKAGE_CONTACT "André Oriani <aoriani@gmail.com>")
 set(CPACK_PACKAGE_DESCRIPTION "Hardware monitoring dashboard for Trofeo Vision LCD")
 
 # Maintainer scripts for automatic service management and udev reload
-set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/deploy/control")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+  "${CMAKE_CURRENT_SOURCE_DIR}/deploy/control/postinst"
+  "${CMAKE_CURRENT_SOURCE_DIR}/deploy/control/prerm"
+  "${CMAKE_CURRENT_SOURCE_DIR}/deploy/control/postrm")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION ON)
 
 # Specify the package generator (DEB for Ubuntu/Debian)
 set(CPACK_GENERATOR "DEB")
+set(CPACK_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
+  OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 
 # Define dependencies required by the binary
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libcairo2, libusb-1.0-0, libturbojpeg0")

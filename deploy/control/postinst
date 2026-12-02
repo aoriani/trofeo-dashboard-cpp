@@ -1,12 +1,16 @@
 #!/bin/sh
 set -e
+[ "$1" = configure ] || exit 0
 echo "Configuring Trofeo Dashboard..."
 if [ -x /sbin/udevadm ]; then
     /sbin/udevadm control --reload-rules
-    /sbin/udevadm trigger
+    /sbin/udevadm trigger --subsystem-match=usb --attr-match=idVendor=0416 --attr-match=idProduct=5408
 fi
 if [ -x /bin/systemctl ]; then
     /bin/systemctl daemon-reload
-    /bin/systemctl enable trofeo-dashboard
-    /bin/systemctl start trofeo-dashboard
+    if [ -n "${2:-}" ]; then
+        /bin/systemctl try-restart trofeo-dashboard
+    else
+        /bin/systemctl enable --now trofeo-dashboard
+    fi
 fi

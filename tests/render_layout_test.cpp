@@ -52,6 +52,7 @@ int main() {
     m.ddr5 = {.dimm0_c = 100, .dimm1_c = 100};
     m.nvme0 = {.label = "T705", .temp_c = 100, .free_gb = 12345, .total_gb = 16000};
     m.nvme1 = {.label = "T710", .temp_c = 100, .free_gb = 12345, .total_gb = 16000};
+    m.nvme2 = {.label = "9100 PRO", .temp_c = 100, .free_gb = 12345, .total_gb = 16000};
     m.ups = {.status = "OL RB", .load_pct = 100, .watts = 1500, .runtime_min = 999, .battery_pct = 100};
     for (auto* gpu : {&m.gpu0, &m.gpu1, &m.gpu2, &m.gpu3}) {
       *gpu = {.connected = true, .label = "NVIDIA RTX PRO 5000 72GB Blackwell",
@@ -69,7 +70,7 @@ int main() {
     check_frame(m, 1);
     m.gpu0 = {}; m.gpu1 = {}; m.gpu2 = {};
     check_frame(m, 4);
-    m.memory = {}; m.ddr5 = {}; m.nvme0 = {}; m.nvme1 = {}; m.ups = {};
+    m.memory = {}; m.ddr5 = {}; m.nvme0 = {}; m.nvme1 = {}; m.nvme2 = {}; m.ups = {};
     check_frame(m, 5);  // Four GPUs and the UPS are unavailable.
     std::cout << "All connected, disconnected, long-label, and wide-value layouts fit without overlap\n";
     return 0;

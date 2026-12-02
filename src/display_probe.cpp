@@ -182,6 +182,7 @@ void print_help(const char* program) {
               .total_gb = 3725.0,
               .used_pct = 34.0 + step * 0.3,
           },
+      .nvme2 = {.label = "9100 PRO", .temp_c = 32, .free_gb = 1536, .total_gb = 1966},
       .ups =
           trofeo::UpsMetrics{
               .status = "DISPLAY TEST",

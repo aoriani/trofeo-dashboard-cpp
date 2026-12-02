@@ -194,6 +194,7 @@ void print_help(const char* program) {
       .gpu3 = make_gpu(rng, "RTX PRO 5000 External", frame + 6, 6.0),
       .nvme0 = make_storage(rng, "T705", frame, 0.0),
       .nvme1 = make_storage(rng, "T710", frame + 4, -2.0),
+      .nvme2 = {.label = "9100 PRO", .temp_c = 32, .free_gb = 1536, .total_gb = 1966},
       .ups =
           trofeo::UpsMetrics{
               .status = "ONLINE",

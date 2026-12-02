@@ -167,6 +167,7 @@ void print_snapshot(const trofeo::MetricsSnapshot& metrics, int index) {
   };
   print_storage("NVME0", metrics.nvme0);
   print_storage("NVME1", metrics.nvme1);
+  print_storage("NVME2", metrics.nvme2);
 
   std::cout << std::format("UPS ({})\n", label_or(metrics.ups.status, "unknown"));
   print_metric("load", metrics.ups.load_pct, "%");

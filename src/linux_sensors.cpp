@@ -895,7 +895,10 @@ std::string read_nvme_label(const std::string& block_name) {
   // Read model from /sys/block/<block_name>/device/model (e.g., "CT4000T710SSD8")
   const auto path = fs::path{"/sys/block"} / block_name / "device" / "model";
   if (auto model = read_text(path); model.has_value()) {
-    // Extract T705 or T710 from the model string.
+    // Keep known model labels short enough for the LCD.
+    if (model->find("9100 PRO") != std::string::npos) {
+      return "9100 PRO";
+    }
     if (model->find("T710") != std::string::npos) {
       return "T710";
     }
@@ -903,10 +906,7 @@ std::string read_nvme_label(const std::string& block_name) {
       return "T705";
     }
   }
-  // Fallback to default labels.
-  if (block_name == "nvme0n1") return "NVME0";
-  if (block_name == "nvme1n1") return "NVME1";
-  return "";
+  return block_name;
 }
 
 // Read DDR5 DIMM temperatures from SPD5118 sensors via hwmon.
@@ -964,13 +964,17 @@ MetricsSnapshot LinuxSensors::read() {
   m.gpu3.external = !config_.gpu3_id.empty();
   if (m.gpu3.external && !m.gpu3.connected) nvml.reset();
 
-  // Read NVMe drive labels from sysfs model (T705/T710).
+  // Read up to three NVMe namespaces, labeled by model when recognized.
   const auto nvmes = nvme_block_devices();
   if (!nvmes.empty()) {
     m.nvme0 = read_nvme(nvmes[0], read_nvme_label(nvmes[0]));
   }
   if (nvmes.size() > 1) {
     m.nvme1 = read_nvme(nvmes[1], read_nvme_label(nvmes[1]));
+  }
+
+  if (nvmes.size() > 2) {
+    m.nvme2 = read_nvme(nvmes[2], read_nvme_label(nvmes[2]));
   }
 
   // UPS is optional. If NUT/upsc is not configured, this returns the default
@@ -987,13 +991,13 @@ MetricsSnapshot LinuxSensors::read() {
   // while still showing whether each subsystem is producing non-zero data.
   log_trace(std::format(
       "metrics cpu={:.0f}C/{:.0f}% gpu0={:.0f}C/{:.0f}% gpu1={:.0f}C/{:.0f}% gpu2={:.0f}C/{:.0f}% "
-      "gpu3={} {:.0f}C/{:.0f}% nvme0={:.0f}C nvme1={:.0f}C ups={} {:.0f}W",
+      "gpu3={} {:.0f}C/{:.0f}% nvme0={:.0f}C nvme1={:.0f}C nvme2={:.0f}C ups={} {:.0f}W",
       m.cpu.temp_c, m.cpu.usage_pct,
       m.gpu0.temp_c, m.gpu0.usage_pct,
       m.gpu1.temp_c, m.gpu1.usage_pct,
       m.gpu2.temp_c, m.gpu2.usage_pct,
       m.gpu3.connected ? "connected" : "No connection", m.gpu3.temp_c, m.gpu3.usage_pct,
-      m.nvme0.temp_c, m.nvme1.temp_c,
+      m.nvme0.temp_c, m.nvme1.temp_c, m.nvme2.temp_c,
       m.ups.status, m.ups.watts));
   return m;
 }

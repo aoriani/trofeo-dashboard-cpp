@@ -237,17 +237,26 @@ RgbaImage render_dashboard(const MetricsSnapshot& m) {
   }
 
   panel(cr, y, 224, "STORAGE", {237, 192, 85});
-  const auto storage_rows = [&](double top, const StorageMetrics& storage, const char* fallback) {
-    metric(cr, top, storage.label.empty() ? fallback : storage.label,
-           storage.temp_c > 0 ? fmt("%.0f C", storage.temp_c) : "--");
-    metric(cr, top + 32, "FREE", storage.total_gb > 0
-        ? fmt("%.0f", storage.free_gb) + " / " + fmt("%.0f GB", storage.total_gb) : "--", 25);
-  };
-  storage_rows(y + 80, m.nvme0, "NVME 0");
-  color(cr, kMuted, 0.15);
-  cairo_rectangle(cr, kTextLeft, y + 132, kTextRight - kTextLeft, 1);
-  cairo_fill(cr);
-  storage_rows(y + 166, m.nvme1, "NVME 1");
+  text(cr, kTextLeft, 132, y + 73, "DRIVE", 18, kMuted);
+  text(cr, 140, 208, y + 73, "TEMP", 18, kMuted, false, true);
+  text(cr, 222, kTextRight, y + 73, "FREE / TOTAL", 18, kMuted, false, true);
+  double row = y + 111;
+  for (const auto* drive : {&m.nvme0, &m.nvme1, &m.nvme2}) {
+    if (drive->label.empty()) continue;
+    color(cr, kMuted, 0.15);
+    cairo_rectangle(cr, kTextLeft, row - 25, kTextRight - kTextLeft, 1);
+    cairo_fill(cr);
+    text(cr, kTextLeft, 132, row, drive->label, 20, kWhite, true);
+    text(cr, 140, 208, row, drive->temp_c > 0 ? fmt("%.0f C", drive->temp_c) : "--",
+         21, kWhite, true, true);
+    const auto capacity = drive->total_gb > 0
+        ? fmt("%.0f", drive->free_gb) + " / " + fmt("%.0f GB", drive->total_gb) : "--";
+    text(cr, 222, kTextRight, row, capacity, 22, kWhite, true, true);
+    row += 40;
+  }
+  if (m.nvme0.label.empty() && m.nvme1.label.empty() && m.nvme2.label.empty()) {
+    text(cr, kTextLeft, kTextRight, y + 117, "No NVMe drives detected", 21, kMuted);
+  }
 
   y += 224 + kGap;
   panel(cr, y, 240, "UPS", {137, 166, 201});

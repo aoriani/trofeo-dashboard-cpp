@@ -1,5 +1,6 @@
 #!/bin/sh
 set -e
+[ "$1" = remove ] || exit 0
 echo "Preparing to remove Trofeo Dashboard..."
 if [ -x /bin/systemctl ]; then
     /bin/systemctl stop trofeo-dashboard || true

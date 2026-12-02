@@ -133,7 +133,7 @@ Panel Layout (portrait top-to-bottom):
 - CPU (temperature, load, clock, power)
 - Memory (RAM usage, DDR5 temperatures)
 - GPU panels × 4 (the fourth is labeled EXTERNAL when pinned) (temp, load, clock, power, VRAM)
-- Storage (device temps, free space)
+- Storage (temperature and free/total capacity for up to three NVMe drives)
 - UPS (status, battery, load, watts, runtime)
 
 #### USB Transport (`src/trofeo_ly.cpp`)
@@ -310,12 +310,12 @@ xdg-open /tmp/layout-test.jpg
 Generate distributable package:
 ```bash
 cd build && cpack -G DEB
-# Creates: trofeo-dashboard-0.1.0-Linux.deb
+# Creates: trofeo-dashboard-0.1.1-Linux.deb
 ```
 
 Install with full systemd service and udev rules:
 ```bash
-sudo dpkg -i trofeo-dashboard-0.1.0-Linux.deb
+sudo dpkg -i trofeo-dashboard-0.1.1-Linux.deb
 sudo systemctl daemon-reload
 sudo systemctl enable --now trofeo-dashboard
 ```
